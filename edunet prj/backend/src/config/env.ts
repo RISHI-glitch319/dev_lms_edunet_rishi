@@ -8,7 +8,9 @@ const envSchema = z.object({
   CORS_ORIGIN: z.string().default("http://localhost:5173"),
   APP_BASE_URL: z.string().url().default("http://localhost:5173"),
 
-  DATABASE_URL: z.string().default("postgresql://edunet:edunet@localhost:5432/edunet_lms"),
+  DATABASE_URL: z.string().url().default(
+    "postgresql://edunet:edunet@localhost:5432/edunet_lms"
+  ),
 
   JWT_SECRET: z.string().min(16, "JWT_SECRET must be at least 16 characters").default("dev-only-change-me-jwt-secret-key"),
   JWT_EXPIRES_IN: z.string().default("8h"),
@@ -32,6 +34,16 @@ const envSchema = z.object({
   SMTP_PASS: z.string().optional().default(""),
   SIMULATE_EMAIL_FAIL_DOMAINS: z.string().optional().default(""),
 }).superRefine((data, ctx) => {
+  if (
+  data.NODE_ENV === "production" &&
+  /localhost|127\.0\.0\.1/.test(new URL(data.DATABASE_URL).hostname)
+) {
+  ctx.addIssue({
+    code: z.ZodIssueCode.custom,
+    path: ["DATABASE_URL"],
+    message: "Production DATABASE_URL must point to a remote database.",
+  });
+}
   if (
     data.NODE_ENV === "production" &&
     (data.JWT_SECRET === "dev-only-change-me-jwt-secret-key" || data.JWT_SECRET.length < 32)

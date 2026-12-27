@@ -9,9 +9,6 @@ import { emailWorker } from "../workers/emailWorker.js";
 const USER_ROLES = ["SUPER_ADMIN", "TRAINER", "STUDENT"] as const;
 const STUDENT_GENDERS = ["FEMALE", "MALE", "OTHER"] as const;
 
-type UserRole = (typeof USER_ROLES)[number];
-type StudentGender = (typeof STUDENT_GENDERS)[number];
-
 const userFieldShape = {
   full_name: z.string().trim().min(1, "Full name is required").max(160),
   email: z.string().trim().email("Enter a valid email").transform((v) => v.toLowerCase()),
