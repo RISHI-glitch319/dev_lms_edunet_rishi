@@ -1,0 +1,13 @@
+{
+  "name": "edunet-lms",
+  "private": true,
+  "workspaces": [
+    "backend",
+    "dev_lms_yash"
+  ],
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "esbuild@0.25.12": true,
+    "msw@2.15.0": true
+  }
+}
