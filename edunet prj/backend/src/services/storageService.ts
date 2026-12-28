@@ -37,10 +37,10 @@ const getStorageConfig = () => {
   return { baseUrl, key, bucket };
 };
 
-const authHeaders = (key: string): Record<string, string> => ({
-  apikey: key,
-  Authorization: `Bearer ${key}`,
-});
+const authHeaders = (key: string): Record<string, string> =>
+  key.startsWith("sb_secret_")
+    ? { apikey: key }
+    : { apikey: key, Authorization: `Bearer ${key}` };
 
 let bucketReadyPromise: Promise<void> | null = null;
 
