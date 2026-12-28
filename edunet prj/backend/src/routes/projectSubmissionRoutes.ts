@@ -223,13 +223,14 @@ projectSubmissionRouter.get(
   asyncHandler(async (req, res) => {
     const submissionId = parseIdParam(req.params.submissionId, "submission ID");
     const filename = String(req.params.filename ?? "");
-    const { filePath, downloadName, mimeType } = await projectSubmissionService.getSubmissionFile(
+    const { filePath, buffer, downloadName, mimeType } = await projectSubmissionService.getSubmissionFile(
       submissionId,
       filename,
       req.user!,
     );
     res.setHeader("Content-Type", mimeType);
     res.setHeader("Content-Disposition", `attachment; filename="${downloadName.replace(/["\r\n]/g, "_")}"`);
-    return res.sendFile(filePath);
+    if (buffer) return res.send(buffer);
+    return res.sendFile(filePath!);
   }),
 );

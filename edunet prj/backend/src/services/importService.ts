@@ -9,6 +9,14 @@ import type { EligibilityGender, ProgramRow } from "../types/domain.js";
 import { buildCsv } from "../utils/csv.js";
 import { generateTemporaryPassword, hashPassword } from "../utils/password.js";
 import { emailWorker } from "../workers/emailWorker.js";
+import {
+  downloadFromSupabaseStorage,
+  fromSupabaseRef,
+  isSupabaseRef,
+  isSupabaseStorageEnabled,
+  toSupabaseRef,
+  uploadToSupabaseStorage,
+} from "./storageService.js";
 
 export const REQUIRED_CSV_COLUMNS = [
   "full_name",
@@ -439,13 +447,23 @@ export const importService = {
     const jobId = crypto.randomUUID();
     let errorCsvFilename: string | null = null;
     if (errors.length > 0) {
-      fs.mkdirSync(env.IMPORT_ERRORS_DIR, { recursive: true });
-      errorCsvFilename = `import-errors-${batch.batch_code}-${jobId}.csv`;
+      const rawName = `import-errors-${batch.batch_code}-${jobId}.csv`;
       const csvContent = buildCsv(
         ["Row", "Email", "Reason"],
         errors.map((e) => [e.row, e.email, e.reason]),
       );
-      fs.writeFileSync(path.join(env.IMPORT_ERRORS_DIR, errorCsvFilename), csvContent, "utf8");
+      if (isSupabaseStorageEnabled()) {
+        const key = await uploadToSupabaseStorage(
+          `import-errors/${rawName}`,
+          Buffer.from(csvContent, "utf8"),
+          "text/csv; charset=utf-8",
+        );
+        errorCsvFilename = toSupabaseRef(key);
+      } else {
+        fs.mkdirSync(env.IMPORT_ERRORS_DIR, { recursive: true });
+        errorCsvFilename = rawName;
+        fs.writeFileSync(path.join(env.IMPORT_ERRORS_DIR, errorCsvFilename), csvContent, "utf8");
+      }
     }
 
     await db.query(
@@ -552,7 +570,7 @@ export const importService = {
   async getErrorCsvFile(
     batchId: number,
     jobId: string,
-  ): Promise<{ filePath: string; downloadName: string }> {
+  ): Promise<{ filePath?: string; buffer?: Buffer; downloadName: string }> {
     const res = await getDb().query<{
       batch_code: string;
       error_csv_filename: string | null;
@@ -569,13 +587,22 @@ export const importService = {
       throw new ApiError(404, ErrorCode.NOT_FOUND, "Error CSV report not found.");
     }
 
+    const downloadName = `import-errors-${job.batch_code}.csv`;
+    if (isSupabaseRef(job.error_csv_filename)) {
+      const buffer = await downloadFromSupabaseStorage(fromSupabaseRef(job.error_csv_filename));
+      if (!buffer) {
+        throw new ApiError(404, ErrorCode.NOT_FOUND, "Error CSV file is no longer available.");
+      }
+      return { buffer, downloadName };
+    }
+
     const filePath = path.join(env.IMPORT_ERRORS_DIR, path.basename(job.error_csv_filename));
     if (!fs.existsSync(filePath)) {
       throw new ApiError(404, ErrorCode.NOT_FOUND, "Error CSV file is no longer available.");
     }
     return {
       filePath,
-      downloadName: `import-errors-${job.batch_code}.csv`,
+      downloadName,
     };
   },
 };

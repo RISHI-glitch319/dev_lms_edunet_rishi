@@ -21,7 +21,7 @@ courseRouter.get(
   asyncHandler(async (req, res) => {
     const courseId = parseIdParam(req.params.id, "course ID");
     const moduleId = parseIdParam(req.params.moduleId, "module ID");
-    const { filePath, downloadName } = await courseService.getModulePdfFile(
+    const { filePath, buffer, downloadName } = await courseService.getModulePdfFile(
       courseId,
       moduleId,
       req.user!.role,
@@ -38,7 +38,8 @@ courseRouter.get(
       "Content-Disposition",
       `inline; filename="${downloadName.replace(/["\r\n]/g, "_")}"`,
     );
-    return res.sendFile(filePath);
+    if (buffer) return res.send(buffer);
+    return res.sendFile(filePath!);
   }),
 );
 

@@ -18,6 +18,9 @@ const envSchema = z.object({
   MAX_FAILED_LOGIN_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
 
   STORAGE_DIR: z.string().default("./storage"),
+  SUPABASE_URL: z.string().url().optional().or(z.literal("")).default(""),
+  SUPABASE_SERVICE_ROLE_KEY: z.string().optional().default(""),
+  SUPABASE_STORAGE_BUCKET: z.string().trim().min(1).default("lms-storage"),
   MAX_MODULE_PDF_MB: z.coerce.number().positive().default(20),
   MAX_PROJECT_UPLOAD_MB: z.coerce.number().positive().default(20),
   MAX_IMPORT_CSV_MB: z.coerce.number().positive().default(5),

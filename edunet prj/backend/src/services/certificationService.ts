@@ -6,6 +6,16 @@ import QRCode from "qrcode";
 import { env } from "../config/env.js";
 import { getDb, withTransaction, type Queryable } from "../db/pool.js";
 import { ApiError, ErrorCode } from "../types/api.js";
+import {
+  deleteFromSupabaseStorage,
+  downloadFromSupabaseStorage,
+  existsInSupabaseStorage,
+  fromSupabaseRef,
+  isSupabaseRef,
+  isSupabaseStorageEnabled,
+  toSupabaseRef,
+  uploadToSupabaseStorage,
+} from "./storageService.js";
 
 export type CertificateLifecycleStatus = "NOT_ELIGIBLE" | "ELIGIBLE" | "ISSUED" | "REVOKED";
 
@@ -693,13 +703,29 @@ export const certificationService = {
   async storeCertificatePdfFile(
     certificateUid: string,
     pdfBuffer: Buffer,
-  ): Promise<{ storage_path: string; absolute_path: string; file_size_bytes: number; pdf_sha256: string }> {
+  ): Promise<{ storage_path: string; absolute_path: string | null; file_size_bytes: number; pdf_sha256: string }> {
     if (!Buffer.isBuffer(pdfBuffer) || pdfBuffer.length === 0) {
       throw new Error("Generated certificate PDF buffer is empty.");
     }
+    const safeName = `${certificateUid.replace(/[^A-Za-z0-9_-]/g, "")}.pdf`;
+    const pdfSha256 = crypto.createHash("sha256").update(pdfBuffer).digest("hex");
+
+    if (isSupabaseStorageEnabled()) {
+      const objectKey = await uploadToSupabaseStorage(
+        `certificates/${safeName}`,
+        pdfBuffer,
+        "application/pdf",
+      );
+      return {
+        storage_path: toSupabaseRef(objectKey),
+        absolute_path: null,
+        file_size_bytes: pdfBuffer.length,
+        pdf_sha256: pdfSha256,
+      };
+    }
+
     const certDir = path.resolve(env.CERTIFICATES_DIR);
     fs.mkdirSync(certDir, { recursive: true });
-    const safeName = `${certificateUid.replace(/[^A-Za-z0-9_-]/g, "")}.pdf`;
     const finalPath = path.resolve(certDir, safeName);
     if (!finalPath.startsWith(`${certDir}${path.sep}`)) {
       throw new Error("Invalid certificate output file path.");
@@ -712,7 +738,6 @@ export const certificationService = {
         throw new Error("Stored certificate PDF file is empty.");
       }
       fs.renameSync(tempPath, finalPath);
-      const pdfSha256 = crypto.createHash("sha256").update(pdfBuffer).digest("hex");
       return {
         storage_path: `certificates/${safeName}`,
         absolute_path: finalPath,
@@ -756,12 +781,12 @@ export const certificationService = {
       const row = certMap.get(s.student_id);
       if (!s.is_eligible || !row || row.status === "REVOKED") continue;
 
-      const storedExists =
-        row.status === "ISSUED" &&
-        row.certificate_uid &&
-        row.issued_at &&
-        row.storage_path &&
-        fs.existsSync(resolveStoredCertificatePath(row.storage_path));
+      let storedExists = false;
+      if (row.status === "ISSUED" && row.certificate_uid && row.issued_at && row.storage_path) {
+        storedExists = isSupabaseRef(row.storage_path)
+          ? await existsInSupabaseStorage(fromSupabaseRef(row.storage_path))
+          : fs.existsSync(resolveStoredCertificatePath(row.storage_path));
+      }
       if (storedExists) {
         continue;
       }
@@ -770,6 +795,7 @@ export const certificationService = {
       const issuedAtIso = issuedAt.toISOString();
       const pdfUrl = `/api/student/batches/${batchId}/certificate`;
       let writtenAbsPath: string | null = null;
+      let writtenSupabaseRef: string | null = null;
 
       try {
         const certificateUid = row.certificate_uid ?? (await certificationService.allocateUniqueCertificateUid(db));
@@ -788,6 +814,7 @@ export const certificationService = {
 
         const stored = await certificationService.storeCertificatePdfFile(certificateUid, pdfBuffer);
         writtenAbsPath = stored.absolute_path;
+        writtenSupabaseRef = isSupabaseRef(stored.storage_path) ? stored.storage_path : null;
 
         const signature = computeCertificateSignature({
           certificate_uid: certificateUid,
@@ -839,6 +866,9 @@ export const certificationService = {
         });
       } catch (err) {
         safeUnlink(writtenAbsPath);
+        if (writtenSupabaseRef) {
+          await deleteFromSupabaseStorage([fromSupabaseRef(writtenSupabaseRef)]);
+        }
         const msg = err instanceof Error ? err.message : "Certificate generation failed.";
         generationFailures.push({ student_id: s.student_id, error: msg });
         await db.query(
@@ -1241,13 +1271,21 @@ export const certificationService = {
     }
 
     if (cert.storage_path) {
+      const filename = `certificate-${cert.certificate_uid}.pdf`;
+      if (isSupabaseRef(cert.storage_path)) {
+        const pdf = await downloadFromSupabaseStorage(fromSupabaseRef(cert.storage_path));
+        if (!pdf) {
+          throw new ApiError(500, ErrorCode.INTERNAL_ERROR, "Stored certificate PDF file could not be found.");
+        }
+        return { pdf, filename };
+      }
       const filePath = resolveStoredCertificatePath(cert.storage_path);
       if (!fs.existsSync(filePath)) {
         throw new ApiError(500, ErrorCode.INTERNAL_ERROR, "Stored certificate PDF file could not be found.");
       }
       return {
         filePath,
-        filename: `certificate-${cert.certificate_uid}.pdf`,
+        filename,
       };
     }
 

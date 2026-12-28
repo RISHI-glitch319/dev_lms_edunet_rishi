@@ -6,10 +6,17 @@ import { withTransaction, getDb, type Queryable } from "../db/pool.js";
 import { verifyPdfMagicBytes } from "../middleware/upload.js";
 import { ApiError, ErrorCode } from "../types/api.js";
 import type { AuthUser, BatchStatus, ProjectMode } from "../types/domain.js";
+import {
+  deleteFromSupabaseStorage,
+  downloadFromSupabaseStorage,
+  isSupabaseStorageEnabled,
+  uploadToSupabaseStorage,
+} from "./storageService.js";
 
 export interface StoredProjectFile {
   stored_name: string;
   storage_path: string;
+  storage_backend?: "supabase" | "local";
   original_name: string;
   mime_type: string;
   size_bytes: number;
@@ -613,9 +620,26 @@ async function executeSubmission(params: {
 }): Promise<{ submission: ProjectSubmissionDto; created: boolean }> {
   const { studentId, files, githubUrl, notes, resolveTarget } = params;
   const uploadedPaths = files.map((f) => f.path);
+  const uploadedSupabaseKeys: string[] = [];
 
   try {
     const { normalizedUrl, parsedFiles } = validateSubmissionInput({ files, githubUrl });
+
+    if (isSupabaseStorageEnabled() && parsedFiles.length > 0) {
+      const fileByStoredName = new Map(files.map((f) => [path.basename(f.filename), f]));
+      for (const parsed of parsedFiles) {
+        const multerFile = fileByStoredName.get(parsed.stored_name);
+        if (!multerFile) continue;
+        const key = await uploadToSupabaseStorage(
+          parsed.storage_path,
+          multerFile.path,
+          parsed.mime_type,
+        );
+        uploadedSupabaseKeys.push(key);
+        parsed.storage_backend = "supabase";
+      }
+      cleanupDiskFiles(uploadedPaths);
+    }
 
     const submission = await withTransaction(async (client) => {
       const { batchId, target } = await resolveTarget(client);
@@ -659,6 +683,7 @@ async function executeSubmission(params: {
     return { submission, created: true };
   } catch (err) {
     cleanupDiskFiles(uploadedPaths);
+    await deleteFromSupabaseStorage(uploadedSupabaseKeys);
     throw err;
   }
 }
@@ -1182,12 +1207,23 @@ export const projectSubmissionService = {
     submissionId: number,
     storedName: string,
     actor: AuthUser,
-  ): Promise<{ filePath: string; downloadName: string; mimeType: string }> {
+  ): Promise<{ filePath?: string; buffer?: Buffer; downloadName: string; mimeType: string }> {
     const dto = await this.getSubmissionById(submissionId, actor);
     const safeStored = path.basename(storedName);
     const match = dto.files.find((f) => f.stored_name === safeStored);
     if (!match) {
       throw new ApiError(404, ErrorCode.NOT_FOUND, "Requested submission file not found.");
+    }
+
+    const downloadName = match.original_name;
+    const mimeType = match.mime_type || "application/octet-stream";
+
+    if (match.storage_backend === "supabase") {
+      const buffer = await downloadFromSupabaseStorage(match.storage_path || `projects/${safeStored}`);
+      if (!buffer) {
+        throw new ApiError(404, ErrorCode.NOT_FOUND, "Uploaded file could not be found in storage.");
+      }
+      return { buffer, downloadName, mimeType };
     }
 
     const resolvedDir = path.resolve(env.PROJECTS_DIR);
@@ -1196,13 +1232,17 @@ export const projectSubmissionService = {
       throw new ApiError(403, ErrorCode.FORBIDDEN, "Invalid file path.");
     }
     if (!fs.existsSync(resolvedFile)) {
+      if (isSupabaseStorageEnabled()) {
+        const buffer = await downloadFromSupabaseStorage(match.storage_path || `projects/${safeStored}`);
+        if (buffer) return { buffer, downloadName, mimeType };
+      }
       throw new ApiError(404, ErrorCode.NOT_FOUND, "Uploaded file could not be found on disk.");
     }
 
     return {
       filePath: resolvedFile,
-      downloadName: match.original_name,
-      mimeType: match.mime_type || "application/octet-stream",
+      downloadName,
+      mimeType,
     };
   },
 };

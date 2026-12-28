@@ -7,6 +7,15 @@ import { verifyPdfMagicBytes } from "../middleware/upload.js";
 import { ApiError, ErrorCode } from "../types/api.js";
 import type { CourseModuleRow, CourseRow, Role } from "../types/domain.js";
 import { isSafeHttpUrl } from "../utils/url.js";
+import {
+  deleteFromSupabaseStorage,
+  downloadFromSupabaseStorage,
+  fromSupabaseRef,
+  isSupabaseRef,
+  isSupabaseStorageEnabled,
+  toSupabaseRef,
+  uploadToSupabaseStorage,
+} from "./storageService.js";
 
 const parseSequenceOrder = (raw: number | string | undefined): number | undefined => {
   if (raw === undefined || raw === null || String(raw).trim() === "") return undefined;
@@ -61,7 +70,29 @@ const safeUnlink = (filePath: string) => {
 };
 
 const isLocalPdfRef = (materialUrl: string) => materialUrl.startsWith("local:");
+const isStoredPdfRef = (materialUrl: string) => isLocalPdfRef(materialUrl) || isSupabaseRef(materialUrl);
 const localPdfFilename = (materialUrl: string) => path.basename(materialUrl.slice("local:".length));
+
+const deleteStoredPdfRef = async (ref: string): Promise<void> => {
+  if (isSupabaseRef(ref)) {
+    await deleteFromSupabaseStorage([fromSupabaseRef(ref)]);
+  } else if (isLocalPdfRef(ref)) {
+    safeUnlink(path.join(env.MODULES_DIR, localPdfFilename(ref)));
+  }
+};
+
+const persistUploadedModulePdf = async (file: Express.Multer.File): Promise<string> => {
+  if (!isSupabaseStorageEnabled()) {
+    return `local:${file.filename}`;
+  }
+  const objectKey = await uploadToSupabaseStorage(
+    `modules/${file.filename}`,
+    file.path,
+    "application/pdf",
+  );
+  safeUnlink(file.path);
+  return toSupabaseRef(objectKey);
+};
 
 const serializeModule = (m: CourseModuleRow): CourseModuleRow & { file_name: string | null; file_size: number | null } => {
   const size = m.file_size_bytes === null ? null : Number(m.file_size_bytes);
@@ -70,7 +101,7 @@ const serializeModule = (m: CourseModuleRow): CourseModuleRow & { file_name: str
     file_size_bytes: size,
     file_name: m.original_filename,
     file_size: size,
-    material_url: isLocalPdfRef(m.material_url)
+    material_url: isStoredPdfRef(m.material_url)
       ? `/api/courses/${m.course_id}/modules/${m.id}/material`
       : m.material_url,
   };
@@ -191,7 +222,12 @@ export const courseService = {
             "Uploaded file is not a valid PDF document.",
           );
         }
-        storedUrl = `local:${file.filename}`;
+        try {
+          storedUrl = await persistUploadedModulePdf(file);
+        } catch (err) {
+          safeUnlink(file.path);
+          throw err;
+        }
         originalFilename = file.originalname;
         fileSizeBytes = file.size;
       } else if (rawUrl && isSafeHttpUrl(rawUrl)) {
@@ -221,35 +257,43 @@ export const courseService = {
       desiredOrder = parseSequenceOrder(payload.sequence_order);
     } catch (err) {
       if (file) safeUnlink(file.path);
+      if (isSupabaseRef(storedUrl)) await deleteStoredPdfRef(storedUrl);
       throw err;
     }
 
-    const created = await withTransaction(async (client) => {
-      const maxRes = await client.query<{ max_order: number }>(
-        `SELECT COALESCE(MAX(sequence_order), 0)::int AS max_order
-         FROM course_modules WHERE course_id = $1`,
-        [courseId],
-      );
-      const nextOrder = Number(maxRes.rows[0]?.max_order ?? 0) + 1;
-      const inserted = await client.query<CourseModuleRow>(
-        `INSERT INTO course_modules (
-           course_id, title, sequence_order, material_type, material_url,
-           original_filename, file_size_bytes
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7)
-         RETURNING *`,
-        [courseId, title, nextOrder, materialType, storedUrl, originalFilename, fileSizeBytes],
-      );
-      const row = inserted.rows[0];
-      if (desiredOrder !== undefined && desiredOrder < nextOrder) {
-        await moveModuleToPosition(client, courseId, row.id, desiredOrder);
-        const refreshed = await client.query<CourseModuleRow>(
-          `SELECT * FROM course_modules WHERE id = $1`,
-          [row.id],
+    let created: CourseModuleRow;
+    try {
+      created = await withTransaction(async (client) => {
+        const maxRes = await client.query<{ max_order: number }>(
+          `SELECT COALESCE(MAX(sequence_order), 0)::int AS max_order
+           FROM course_modules WHERE course_id = $1`,
+          [courseId],
         );
-        return refreshed.rows[0];
-      }
-      return row;
-    });
+        const nextOrder = Number(maxRes.rows[0]?.max_order ?? 0) + 1;
+        const inserted = await client.query<CourseModuleRow>(
+          `INSERT INTO course_modules (
+             course_id, title, sequence_order, material_type, material_url,
+             original_filename, file_size_bytes
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+           RETURNING *`,
+          [courseId, title, nextOrder, materialType, storedUrl, originalFilename, fileSizeBytes],
+        );
+        const row = inserted.rows[0];
+        if (desiredOrder !== undefined && desiredOrder < nextOrder) {
+          await moveModuleToPosition(client, courseId, row.id, desiredOrder);
+          const refreshed = await client.query<CourseModuleRow>(
+            `SELECT * FROM course_modules WHERE id = $1`,
+            [row.id],
+          );
+          return refreshed.rows[0];
+        }
+        return row;
+      });
+    } catch (err) {
+      if (file) safeUnlink(file.path);
+      if (isSupabaseRef(storedUrl)) await deleteStoredPdfRef(storedUrl);
+      throw err;
+    }
 
     return serializeModule(created);
   },
@@ -306,7 +350,8 @@ export const courseService = {
     let nextUrl = existing.material_url;
     let nextFilename = existing.original_filename;
     let nextSize = existing.file_size_bytes;
-    let oldFileToDelete: string | null = null;
+    let oldRefToDelete: string | null = null;
+    let newUploadedRef: string | null = null;
     const rawUrl = typeof payload.material_url === "string" ? payload.material_url.trim() : undefined;
 
     if (file) {
@@ -318,18 +363,24 @@ export const courseService = {
         safeUnlink(file.path);
         throw new ApiError(400, ErrorCode.INVALID_FILE_TYPE, "Uploaded file is not a valid PDF document.");
       }
-      if (isLocalPdfRef(existing.material_url)) {
-        oldFileToDelete = path.join(env.MODULES_DIR, localPdfFilename(existing.material_url));
+      if (isStoredPdfRef(existing.material_url)) {
+        oldRefToDelete = existing.material_url;
       }
-      nextUrl = `local:${file.filename}`;
+      try {
+        nextUrl = await persistUploadedModulePdf(file);
+        if (isSupabaseRef(nextUrl)) newUploadedRef = nextUrl;
+      } catch (err) {
+        safeUnlink(file.path);
+        throw err;
+      }
       nextFilename = file.originalname;
       nextSize = file.size;
     } else if (nextType === "VIDEO_LINK" && rawUrl !== undefined) {
       if (!isSafeHttpUrl(rawUrl)) {
         throw new ApiError(400, ErrorCode.VALIDATION_ERROR, "Enter a valid http:// or https:// video link.");
       }
-      if (isLocalPdfRef(existing.material_url)) {
-        oldFileToDelete = path.join(env.MODULES_DIR, localPdfFilename(existing.material_url));
+      if (isStoredPdfRef(existing.material_url)) {
+        oldRefToDelete = existing.material_url;
       }
       nextUrl = rawUrl;
       nextFilename = null;
@@ -337,13 +388,13 @@ export const courseService = {
     } else if (nextType === "VIDEO_LINK" && existing.material_type === "PDF") {
       throw new ApiError(400, ErrorCode.VALIDATION_ERROR, "Enter a valid http:// or https:// video link.");
     } else if (nextType === "PDF" && rawUrl !== undefined) {
-      // Allow updating/keeping local PDF URL placeholder or external PDF http(s) URL
+      // Allow updating/keeping stored PDF URL placeholder or external PDF http(s) URL
       const localExpectedUrl = `/api/courses/${courseId}/modules/${moduleId}/material`;
-      if (isLocalPdfRef(existing.material_url) && rawUrl === localExpectedUrl) {
-        // Keeping existing uploaded local PDF reference untouched
+      if (isStoredPdfRef(existing.material_url) && rawUrl === localExpectedUrl) {
+        // Keeping existing uploaded stored PDF reference untouched
       } else if (isSafeHttpUrl(rawUrl)) {
-        if (isLocalPdfRef(existing.material_url)) {
-          oldFileToDelete = path.join(env.MODULES_DIR, localPdfFilename(existing.material_url));
+        if (isStoredPdfRef(existing.material_url)) {
+          oldRefToDelete = existing.material_url;
         }
         nextUrl = rawUrl;
         nextFilename = null;
@@ -390,10 +441,11 @@ export const courseService = {
       });
     } catch (err) {
       if (file) safeUnlink(file.path);
+      if (newUploadedRef) await deleteStoredPdfRef(newUploadedRef);
       throw err;
     }
 
-    if (oldFileToDelete) safeUnlink(oldFileToDelete);
+    if (oldRefToDelete) await deleteStoredPdfRef(oldRefToDelete);
     return serializeModule(updated);
   },
 
@@ -521,13 +573,13 @@ export const courseService = {
       return target;
     });
 
-    if (isLocalPdfRef(deleted.material_url)) {
-      safeUnlink(path.join(env.MODULES_DIR, localPdfFilename(deleted.material_url)));
+    if (isStoredPdfRef(deleted.material_url)) {
+      await deleteStoredPdfRef(deleted.material_url);
     }
   },
 
   async deleteCourse(courseId: number): Promise<void> {
-    const pdfPathsToDelete = await withTransaction(async (client) => {
+    const pdfRefsToDelete = await withTransaction(async (client) => {
       const courseRes = await client.query<{ id: number }>(
         `SELECT id FROM courses WHERE id = $1 FOR UPDATE`,
         [courseId],
@@ -555,11 +607,11 @@ export const courseService = {
       );
       await client.query(`DELETE FROM courses WHERE id = $1`, [courseId]);
       return modulesRes.rows
-        .filter((m) => isLocalPdfRef(m.material_url))
-        .map((m) => path.join(env.MODULES_DIR, localPdfFilename(m.material_url)));
+        .map((m) => m.material_url)
+        .filter(isStoredPdfRef);
     });
 
-    for (const p of pdfPathsToDelete) safeUnlink(p);
+    for (const ref of pdfRefsToDelete) await deleteStoredPdfRef(ref);
   },
 
   async publish(courseId: number): Promise<CourseRow> {
@@ -586,7 +638,7 @@ export const courseService = {
     courseId: number,
     moduleId: number,
     role: Role,
-  ): Promise<{ filePath: string; downloadName: string }> {
+  ): Promise<{ filePath?: string; buffer?: Buffer; downloadName: string }> {
     const course = await this.getById(courseId, role);
     const db = getDb();
     const res = await db.query<CourseModuleRow>(
@@ -594,8 +646,17 @@ export const courseService = {
       [moduleId, course.id],
     );
     const mod = res.rows[0];
-    if (!mod || !isLocalPdfRef(mod.material_url)) {
+    if (!mod || !isStoredPdfRef(mod.material_url)) {
       throw new ApiError(404, ErrorCode.NOT_FOUND, "Module PDF not found.");
+    }
+
+    const downloadName = mod.original_filename ?? `${mod.title}.pdf`;
+    if (isSupabaseRef(mod.material_url)) {
+      const buffer = await downloadFromSupabaseStorage(fromSupabaseRef(mod.material_url));
+      if (!buffer) {
+        throw new ApiError(404, ErrorCode.NOT_FOUND, "Stored PDF file is missing.");
+      }
+      return { buffer, downloadName };
     }
 
     const filePath = path.join(env.MODULES_DIR, localPdfFilename(mod.material_url));
@@ -604,7 +665,7 @@ export const courseService = {
     }
     return {
       filePath,
-      downloadName: mod.original_filename ?? `${mod.title}.pdf`,
+      downloadName,
     };
   },
 };

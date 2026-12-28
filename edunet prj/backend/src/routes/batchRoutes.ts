@@ -150,13 +150,14 @@ const handleDownloadImportErrors = asyncHandler(async (req, res) => {
   if (!jobId) {
     throw new ApiError(400, ErrorCode.VALIDATION_ERROR, "Invalid job ID.");
   }
-  const { filePath, downloadName } = await importService.getErrorCsvFile(batchId, jobId);
+  const { filePath, buffer, downloadName } = await importService.getErrorCsvFile(batchId, jobId);
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader(
     "Content-Disposition",
     `attachment; filename="${downloadName.replace(/["\r\n]/g, "_")}"`,
   );
-  return res.sendFile(filePath);
+  if (buffer) return res.send(buffer);
+  return res.sendFile(filePath!);
 });
 
 batchRouter.get("/:id/import-errors/:jobId.csv", requireRole("SUPER_ADMIN"), handleDownloadImportErrors);
