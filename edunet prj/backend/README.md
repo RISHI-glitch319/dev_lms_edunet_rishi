@@ -30,7 +30,6 @@ The following features from the PDFs are **not** built yet because their fronten
 
 ```
 backend/
-├── docker-compose.yml              # Local PostgreSQL 16 database
 ├── .env.example                    # Environment variable template
 ├── package.json
 ├── tsconfig.json
@@ -94,17 +93,16 @@ backend/
 
 ### Prerequisites
 - **Node.js 20+**
-- **PostgreSQL 16** (via Docker Compose or local PostgreSQL installation)
+- **PostgreSQL 16+** (e.g. Supabase or local PostgreSQL installation)
 
-### Step 1: Start PostgreSQL & Configure Environment
+### Step 1: Configure Environment
 
 ```bash
 cd backend
 cp .env.example .env
-docker compose up -d
 ```
 
-*(If using your own PostgreSQL instance, update `DATABASE_URL` in `.env`.)*
+Update `DATABASE_URL` in `.env` to point to your PostgreSQL / Supabase connection string.
 
 ### Step 2: Install Dependencies, Migrate & Seed
 
