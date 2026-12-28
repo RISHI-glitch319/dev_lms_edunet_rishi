@@ -72,7 +72,9 @@ export const env = {
   PROJECTS_DIR: path.resolve(parsed.data.STORAGE_DIR, "projects"),
   CERTIFICATES_DIR: path.resolve(parsed.data.STORAGE_DIR, "certificates"),
   IMPORT_ERRORS_DIR: path.resolve(parsed.data.STORAGE_DIR, "import-errors"),
-  CORS_ORIGINS: parsed.data.CORS_ORIGIN.split(",").map((s) => s.trim()).filter(Boolean),
+  CORS_ORIGINS: parsed.data.CORS_ORIGIN.split(",")
+    .map((s) => s.trim().replace(/\/+$/, ""))
+    .filter(Boolean),
   SIMULATE_FAIL_DOMAINS: parsed.data.SIMULATE_EMAIL_FAIL_DOMAINS.split(",")
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean),
