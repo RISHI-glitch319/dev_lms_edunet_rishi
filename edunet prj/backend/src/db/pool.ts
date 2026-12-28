@@ -38,12 +38,13 @@ let activeDb: Database | null = null;
 
 export const getDb = (): Database => {
   if (!activeDb) {
+    const usesSupabase = /supabase\.(co|com)/i.test(env.DATABASE_URL);
     const pool = new Pool({
       connectionString: env.DATABASE_URL,
 
-      // Supabase requires SSL in production.
+      // Supabase and production hosts require SSL (pooler uses a proxy cert).
       ssl:
-        env.NODE_ENV === "production"
+        env.NODE_ENV === "production" || usesSupabase
           ? { rejectUnauthorized: false }
           : undefined,
 
