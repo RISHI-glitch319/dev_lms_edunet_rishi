@@ -29,6 +29,8 @@ interface PasswordResetJob {
 
 type EmailJob = TempPasswordJob | PasswordResetJob;
 
+const SMTP_TIMEOUT_MS = 10_000;
+
 let transporter: Transporter | null = null;
 const getTransporter = (): Transporter | null => {
   if (env.EMAIL_TRANSPORT !== "smtp" || !env.SMTP_HOST) return null;
@@ -37,6 +39,9 @@ const getTransporter = (): Transporter | null => {
       host: env.SMTP_HOST,
       port: env.SMTP_PORT,
       secure: env.SMTP_SECURE,
+      connectionTimeout: 8_000,
+      greetingTimeout: 8_000,
+      socketTimeout: SMTP_TIMEOUT_MS,
       auth: env.SMTP_USER ? { user: env.SMTP_USER, pass: env.SMTP_PASS } : undefined,
     });
   }
@@ -267,11 +272,23 @@ class EmailWorker {
       return { status: "FAILED", error: "SMTP transport selected but SMTP_HOST is not configured." };
     }
 
+    let timer: NodeJS.Timeout | undefined;
     try {
-      await smtp.sendMail({ from: env.EMAIL_FROM, to, subject, text, ...(html ? { html } : {}) });
+      await Promise.race([
+        smtp.sendMail({ from: env.EMAIL_FROM, to, subject, text, ...(html ? { html } : {}) }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("SMTP delivery timed out.")), SMTP_TIMEOUT_MS + 2_000);
+        }),
+      ]);
       return { status: "SENT" };
-    } catch {
-      return { status: "FAILED", error: "SMTP delivery failed." };
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : "SMTP delivery failed.";
+      if (env.NODE_ENV !== "test") {
+        console.error(`[EmailWorker] Failed to send email to ${to}: ${reason}`);
+      }
+      return { status: "FAILED", error: reason };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
