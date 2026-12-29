@@ -2,16 +2,17 @@ import { useEffect, useId, useRef, useState, type DragEvent } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { AlertCircle, FileText, Loader2, Plus, Upload, X } from "lucide-react";
+import { AlertCircle, ExternalLink, Eye, EyeOff, FileText, Loader2, Plus, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { useSaveModule } from "@/api/admin";
-import type { ApiError } from "@/api/client";
+import { fetchPdfObjectUrl, type ApiError } from "@/api/client";
 import type { CourseModule, EntityId, MaterialType } from "@/types/admin";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
+import { PdfPreview, useFileObjectUrl } from "@/components/ui/pdf-preview";
 import { Segmented } from "@/components/ui/segmented";
 
 const MAX_PDF_MB = 20;
@@ -67,9 +68,13 @@ export function ModuleForm({
   const fileInputId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
+  const [showPreview, setShowPreview] = useState(true);
+  const [existingPreviewUrl, setExistingPreviewUrl] = useState<string | null>(null);
+  const [loadingExistingPreview, setLoadingExistingPreview] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  const selectedPreviewUrl = useFileObjectUrl(file);
   const defaults: FormValues = module
     ? { title: module.title, material_type: module.material_type, material_url: module.material_type === "VIDEO_LINK" ? module.material_url : "" }
     : { title: "", material_type: "PDF", material_url: "" };
@@ -83,11 +88,34 @@ export function ModuleForm({
 
   useEffect(() => { onStateChange?.({ dirty: isDirty || !!file, saving }); }, [isDirty, file, saving, onStateChange]);
 
+  useEffect(() => () => {
+    if (existingPreviewUrl) URL.revokeObjectURL(existingPreviewUrl);
+  }, [existingPreviewUrl]);
+
+  const toggleExistingPreview = async () => {
+    if (existingPreviewUrl) {
+      URL.revokeObjectURL(existingPreviewUrl);
+      setExistingPreviewUrl(null);
+      return;
+    }
+    if (!module || loadingExistingPreview) return;
+    setLoadingExistingPreview(true);
+    try {
+      const url = await fetchPdfObjectUrl(module.material_url);
+      setExistingPreviewUrl(url);
+    } catch (e) {
+      toast.error((e as ApiError).message || "Couldn't load the PDF preview.");
+    } finally {
+      setLoadingExistingPreview(false);
+    }
+  };
+
   const pick = (f: File | undefined) => {
     if (!f) return;
     const problem = checkPdf(f);
     setFileError(problem);
     setFile(problem ? null : f);
+    if (!problem) setShowPreview(true);
     if (fileInput.current) fileInput.current.value = "";
   };
   const onDrop = (e: DragEvent<HTMLElement>) => {
@@ -158,16 +186,45 @@ export function ModuleForm({
                 onChange={(e) => pick(e.target.files?.[0])} />
             </label>
             {file && (
-              <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm">
-                <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <span className="min-w-0 flex-1 truncate">{file.name}</span>
-                <span className="shrink-0 text-xs text-muted-foreground">{formatBytes(file.size)}</span>
-                <button type="button" onClick={() => setFile(null)} aria-label={`Remove ${file.name}`} className="rounded p-0.5 text-muted-foreground hover:text-foreground">
-                  <X className="size-4" aria-hidden="true" />
-                </button>
+              <div className="space-y-2 rounded-md border bg-muted/40 p-3 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{formatBytes(file.size)}</span>
+                  {selectedPreviewUrl && (
+                    <>
+                      <Button type="button" variant="ghost" size="sm" onClick={() => setShowPreview((p) => !p)}>
+                        {showPreview ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+                        {showPreview ? "Hide preview" : "Preview"}
+                      </Button>
+                      <Button asChild type="button" variant="ghost" size="sm">
+                        <a href={selectedPreviewUrl} target="_blank" rel="noopener noreferrer">
+                          <ExternalLink aria-hidden="true" /> Open
+                        </a>
+                      </Button>
+                    </>
+                  )}
+                  <button type="button" onClick={() => setFile(null)} aria-label={`Remove ${file.name}`} className="rounded p-0.5 text-muted-foreground hover:text-foreground">
+                    <X className="size-4" aria-hidden="true" />
+                  </button>
+                </div>
+                {showPreview && selectedPreviewUrl && (
+                  <PdfPreview url={selectedPreviewUrl} title={`Preview of ${file.name}`} />
+                )}
               </div>
             )}
-            {keepsCurrentPdf && module?.file_name && <p className="text-xs text-muted-foreground">Current: <span className="font-medium text-foreground">{module.file_name}</span></p>}
+            {keepsCurrentPdf && module?.file_name && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-muted-foreground">Current: <span className="font-medium text-foreground">{module.file_name}</span></p>
+                  <Button type="button" variant="outline" size="sm" onClick={() => void toggleExistingPreview()} disabled={loadingExistingPreview}>
+                    {loadingExistingPreview ? <Loader2 className="animate-spin" aria-hidden="true" /> : existingPreviewUrl ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+                    {loadingExistingPreview ? "Loading…" : existingPreviewUrl ? "Hide preview" : "Preview current PDF"}
+                  </Button>
+                </div>
+                {existingPreviewUrl && <PdfPreview url={existingPreviewUrl} title={module.file_name} />}
+              </div>
+            )}
             {fileError && <p role="alert" className="text-xs text-destructive">{fileError}</p>}
           </div>
         ) : (

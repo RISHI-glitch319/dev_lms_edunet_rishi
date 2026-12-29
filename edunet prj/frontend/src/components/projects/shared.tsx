@@ -1,10 +1,12 @@
-import { useState } from "react";
-import { Download, ExternalLink, FileText, GitBranch, Loader2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Download, ExternalLink, Eye, EyeOff, FileText, GitBranch, Loader2 } from "lucide-react";
 import { toast } from "sonner";
+import { fetchPdfObjectUrl } from "@/api/client";
 import { downloadSubmissionFile, explainProjectError, openSubmissionPdf } from "@/api/projects";
 import type { ProjectMode, ProjectRules, ReviewStatus, SubmissionVersion } from "@/types/projects";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { PdfPreview } from "@/components/ui/pdf-preview";
 import { InfoList } from "@/components/learning/shared";
 
 // ---------- review status (server value only) ----------
@@ -87,7 +89,13 @@ export const submittedByName = (v: SubmissionVersion & { submitted_by_name?: str
 // ---------- file and repo links ----------
 /** File name + Download (through the API client, with the login token); PDFs can also open in a new tab. */
 export function SubmissionFile({ name, url }: { name: string; url: string | null | undefined }) {
-  const [busy, setBusy] = useState<"download" | "open" | null>(null);
+  const [busy, setBusy] = useState<"download" | "open" | "preview" | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
+  useEffect(() => () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+  }, [previewUrl]);
+
   const run = async (kind: "download" | "open") => {
     if (!url || busy) return;
     setBusy(kind);
@@ -100,24 +108,52 @@ export function SubmissionFile({ name, url }: { name: string; url: string | null
       setBusy(null);
     }
   };
+
+  const togglePreview = async () => {
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+      setPreviewUrl(null);
+      return;
+    }
+    if (!url || busy) return;
+    setBusy("preview");
+    try {
+      const nextUrl = await fetchPdfObjectUrl(url);
+      setPreviewUrl(nextUrl);
+    } catch (e) {
+      toast.error("Couldn't preview the PDF", { description: explainProjectError(e).message });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const ext = fileExt(name);
   return (
-    <div className="flex flex-wrap items-center gap-2" data-testid="submission-file">
-      <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-      <span className="min-w-0 break-all font-medium">{name}</span>
-      {ext && <Badge variant="muted" className="uppercase">.{ext}</Badge>}
-      {url && (
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" variant="outline" onClick={() => run("download")} disabled={!!busy} aria-label={`Download ${name}`}>
-            {busy === "download" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />} Download
-          </Button>
-          {ext === "pdf" && (
-            <Button type="button" size="sm" variant="ghost" onClick={() => run("open")} disabled={!!busy} aria-label={`Open ${name} in a new tab`}>
-              {busy === "open" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <ExternalLink aria-hidden="true" />} Open
+    <div className="space-y-2" data-testid="submission-file">
+      <div className="flex flex-wrap items-center gap-2">
+        <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <span className="min-w-0 break-all font-medium">{name}</span>
+        {ext && <Badge variant="muted" className="uppercase">.{ext}</Badge>}
+        {url && (
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={() => run("download")} disabled={!!busy} aria-label={`Download ${name}`}>
+              {busy === "download" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />} Download
             </Button>
-          )}
-        </div>
-      )}
+            {ext === "pdf" && (
+              <>
+                <Button type="button" size="sm" variant="outline" onClick={() => void togglePreview()} disabled={!!busy} aria-label={`${previewUrl ? "Hide preview for" : "Preview"} ${name}`}>
+                  {busy === "preview" ? <Loader2 className="animate-spin" aria-hidden="true" /> : previewUrl ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+                  {previewUrl ? "Hide preview" : "Preview"}
+                </Button>
+                <Button type="button" size="sm" variant="ghost" onClick={() => run("open")} disabled={!!busy} aria-label={`Open ${name} in a new tab`}>
+                  {busy === "open" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <ExternalLink aria-hidden="true" />} Open
+                </Button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+      {previewUrl && <PdfPreview url={previewUrl} title={name} className="h-96" />}
     </div>
   );
 }

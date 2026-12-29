@@ -68,3 +68,22 @@ export const api = {
   patch: async <T>(url: string, body?: unknown) => unwrap<T>((await http.patch(url, body)).data),
   delete: async <T>(url: string) => unwrap<T>((await http.delete(url)).data),
 };
+
+/** Downloads an authenticated `/api/...` file (or external URL) as a Blob. */
+export async function fetchApiBlob(url: string): Promise<Blob> {
+  if (/^https?:\/\//.test(url) && !url.includes("/api/")) {
+    const r = await fetch(url);
+    if (!r.ok) throw new ApiError(r.status, `HTTP_${r.status}`, "Couldn't download the file.");
+    return r.blob();
+  }
+  const path = url.replace(/^.*?\/api\//, "/");
+  const res = await http.get<Blob>(path, { responseType: "blob" });
+  return res.data;
+}
+
+/** Fetches a PDF from an authenticated endpoint and returns an object URL (caller must revoke it). */
+export async function fetchPdfObjectUrl(url: string): Promise<string> {
+  const blob = await fetchApiBlob(url);
+  const pdf = blob.type === "application/pdf" ? blob : new Blob([blob], { type: "application/pdf" });
+  return URL.createObjectURL(pdf);
+}

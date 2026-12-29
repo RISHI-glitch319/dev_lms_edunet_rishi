@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
-import { api, ApiError, http } from "./client";
+import { api, ApiError, fetchApiBlob, fetchPdfObjectUrl, http } from "./client";
 import type { EntityId } from "@/types/admin";
 import type { LearningBatch } from "@/types/learning";
 import type {
@@ -320,29 +320,15 @@ export function useSubmitProject(batchId: EntityId) {
   });
 }
 
-/** Downloads a submission file through the API client (with the login token). `/api/...` paths are made relative. */
-async function fetchFile(url: string): Promise<Blob> {
-  if (/^https?:\/\//.test(url) && !url.includes("/api/")) {
-    const r = await fetch(url);
-    if (!r.ok) throw new ApiError(r.status, `HTTP_${r.status}`, "Couldn't download the file.");
-    return r.blob();
-  }
-  const path = url.replace(/^.*?\/api\//, "/");
-  const res = await http.get<Blob>(path, { responseType: "blob" });
-  return res.data;
-}
-
 export async function downloadSubmissionFile(url: string, name: string) {
-  downloadBlob(await fetchFile(url), name);
+  downloadBlob(await fetchApiBlob(url), name);
 }
 
 /** Opens a PDF in a new tab from a blob (so the login token is sent). */
 export async function openSubmissionPdf(url: string) {
   const tab = window.open("", "_blank");
   try {
-    const blob = await fetchFile(url);
-    const pdf = blob.type === "application/pdf" ? blob : new Blob([blob], { type: "application/pdf" });
-    const href = URL.createObjectURL(pdf);
+    const href = await fetchPdfObjectUrl(url);
     if (tab) tab.location.href = href; else window.open(href, "_blank", "noopener");
     setTimeout(() => URL.revokeObjectURL(href), 60_000);
   } catch (e) {

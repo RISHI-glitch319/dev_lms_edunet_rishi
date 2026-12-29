@@ -4,6 +4,7 @@ import { isoDateSchema } from "../middleware/validate.js";
 import { ApiError, ErrorCode } from "../types/api.js";
 import type { BatchStatus, CourseModuleRow } from "../types/domain.js";
 import { signMaterialToken } from "../utils/tokens.js";
+import { isSupabaseRef } from "./storageService.js";
 import { toStructuredIneligibilityReason, type StructuredIneligibilityReason } from "./certificationService.js";
 
 export type AttendanceStatus = "PRESENT" | "ABSENT";
@@ -955,7 +956,8 @@ export const learningService = {
 
     const completedSet = new Set(progressRes.rows.map((r) => r.module_id));
     const modules = modulesRes.rows.map((m) => {
-      const materialUrl = m.material_url.startsWith("local:")
+      const isStoredPdf = m.material_url.startsWith("local:") || isSupabaseRef(m.material_url);
+      const materialUrl = isStoredPdf
         ? `${originBaseUrl}/api/courses/${m.course_id}/modules/${m.id}/material?token=${encodeURIComponent(materialToken)}`
         : m.material_url;
       return {

@@ -1,9 +1,9 @@
-import { useCallback, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useState, type DragEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowDown, ArrowUp, FileText, GripVertical, Pencil, Rocket, Trash2, Video } from "lucide-react";
+import { ArrowDown, ArrowUp, Download, ExternalLink, Eye, FileText, GripVertical, Loader2, Pencil, Rocket, Trash2, Video } from "lucide-react";
 import { toast } from "sonner";
 import { useCourse, useDeleteCourse, useDeleteModule, usePublishCourse, useReorderModules } from "@/api/admin";
-import type { ApiError } from "@/api/client";
+import { fetchPdfObjectUrl, type ApiError } from "@/api/client";
 import type { CourseModule, EntityId } from "@/types/admin";
 import { cn } from "@/lib/utils";
 import { ConfirmActionDialog } from "@/components/admin/ConfirmActionDialog";
@@ -12,6 +12,8 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { PdfPreview } from "@/components/ui/pdf-preview";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import { CourseDetailsDialog } from "./CourseDetailsDialog";
 import { PublishBadge } from "./CourseListPage";
@@ -34,11 +36,47 @@ export function CourseBuilderPage() {
   const reorder = useReorderModules(id);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [editing, setEditing] = useState<CourseModule | null>(null);
+  const [previewing, setPreviewing] = useState<CourseModule | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [editState, setEditState] = useState({ dirty: false, saving: false });
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [overId, setOverId] = useState<string | null>(null);
   const onEditState = useCallback((s: { dirty: boolean; saving: boolean }) => setEditState(s), []);
+
+  useEffect(() => {
+    if (!previewing) {
+      setPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      setPreviewError(null);
+      return;
+    }
+    let active = true;
+    setPreviewLoading(true);
+    setPreviewError(null);
+    void fetchPdfObjectUrl(previewing.material_url)
+      .then((url) => {
+        if (!active) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        setPreviewUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return url;
+        });
+      })
+      .catch((e) => {
+        if (active) setPreviewError((e as ApiError).message || "Couldn't load this PDF.");
+      })
+      .finally(() => {
+        if (active) setPreviewLoading(false);
+      });
+    return () => { active = false; };
+  }, [previewing]);
 
   if (isLoading) return <LoadingState label="Loading course…" />;
   if (isError || !course) {
@@ -142,6 +180,11 @@ export function CourseBuilderPage() {
                       </div>
                       <Badge variant="muted" className="hidden sm:inline-flex">{m.material_type === "PDF" ? "PDF" : "Video"}</Badge>
                       <div className="flex shrink-0 items-center">
+                        {m.material_type === "PDF" && (
+                          <Button variant="ghost" size="icon" className="size-8" aria-label={`Preview ${m.title}`} title="Preview PDF" onClick={() => setPreviewing(m)}>
+                            <Eye aria-hidden="true" />
+                          </Button>
+                        )}
                         <Button variant="ghost" size="icon" className="size-8" aria-label={`Move ${m.title} up`} disabled={i === 0 || reorder.isPending} onClick={() => move(m.id, i - 1)}>
                           <ArrowUp aria-hidden="true" />
                         </Button>
@@ -232,6 +275,43 @@ export function CourseBuilderPage() {
           onConfirm={() => deleteModule.mutateAsync(confirm.module.id)}
         />
       )}
+
+      <Dialog open={!!previewing} onOpenChange={(o) => { if (!o) setPreviewing(null); }}>
+        <DialogContent className="max-w-4xl">
+          <DialogHeader>
+            <DialogTitle>{previewing?.title ?? "PDF Preview"}</DialogTitle>
+            <DialogDescription>{previewing?.file_name ?? "Uploaded PDF module"}</DialogDescription>
+          </DialogHeader>
+          <DialogBody>
+            {previewLoading ? (
+              <div className="flex h-80 items-center justify-center gap-2 rounded-md border text-sm text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" aria-hidden="true" /> Loading PDF…
+              </div>
+            ) : previewError ? (
+              <ErrorState title="Couldn't load PDF preview" message={previewError} />
+            ) : previewUrl ? (
+              <PdfPreview url={previewUrl} title={previewing?.title} className="h-[70vh]" />
+            ) : null}
+          </DialogBody>
+          <DialogFooter>
+            {previewUrl && (
+              <>
+                <Button asChild variant="outline">
+                  <a href={previewUrl} target="_blank" rel="noopener noreferrer">
+                    <ExternalLink aria-hidden="true" /> Open in new tab
+                  </a>
+                </Button>
+                <Button asChild variant="outline">
+                  <a href={previewUrl} download={previewing?.file_name ?? "module.pdf"}>
+                    <Download aria-hidden="true" /> Download
+                  </a>
+                </Button>
+              </>
+            )}
+            <Button variant="outline" onClick={() => setPreviewing(null)}>Close</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

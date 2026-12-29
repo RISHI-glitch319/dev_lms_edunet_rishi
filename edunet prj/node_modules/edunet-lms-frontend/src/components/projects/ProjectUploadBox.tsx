@@ -1,5 +1,5 @@
 import { useRef, useState, type DragEvent } from "react";
-import { AlertTriangle, FileUp, GitBranch, Loader2, RefreshCw, Upload, X } from "lucide-react";
+import { AlertTriangle, ExternalLink, Eye, EyeOff, FileUp, GitBranch, Loader2, RefreshCw, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { explainProjectError, useSubmitProject, type SubmitPayload } from "@/api/projects";
 import type { EntityId } from "@/types/admin";
@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
+import { PdfPreview, useFileObjectUrl } from "@/components/ui/pdf-preview";
 import { ProgressBar } from "@/components/ui/progress";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
@@ -93,6 +94,7 @@ export function ProjectUploadBox({ batchId, teamId, resubmit }: { batchId: Entit
   const submit = useSubmitProject(batchId);
   const [kind, setKind] = useState<"file" | "repo">("file");
   const [file, setFile] = useState<File | null>(null);
+  const [showPreview, setShowPreview] = useState(true);
   const [fileError, setFileError] = useState<string | null>(null);
   const [repo, setRepo] = useState("");
   const [repoError, setRepoError] = useState<string | null>(null);
@@ -103,6 +105,8 @@ export function ProjectUploadBox({ batchId, teamId, resubmit }: { batchId: Entit
   const inputRef = useRef<HTMLInputElement>(null);
   const inFlight = useRef(false);
   const busy = submit.isPending;
+  const isPdf = !!file && fileExt(file.name) === "pdf";
+  const pdfPreviewUrl = useFileObjectUrl(isPdf ? file : null);
 
   const pick = (f: File | undefined | null) => {
     if (!f) return;
@@ -110,6 +114,7 @@ export function ProjectUploadBox({ batchId, teamId, resubmit }: { batchId: Entit
     const err = checkFile(f);
     setFileError(err);
     setFile(err ? null : f);
+    if (!err) setShowPreview(true);
     if (inputRef.current) inputRef.current.value = "";
   };
   const onDrop = (e: DragEvent) => {
@@ -215,6 +220,19 @@ export function ProjectUploadBox({ batchId, teamId, resubmit }: { batchId: Entit
               <div className="flex flex-wrap items-center gap-2">
                 <span className="min-w-0 flex-1 break-all text-sm font-medium" data-testid="chosen-name">{file.name}</span>
                 <span className="text-xs text-muted-foreground" data-testid="chosen-size">{formatBytes(file.size)}</span>
+                {pdfPreviewUrl && (
+                  <span className="flex gap-1">
+                    <Button type="button" size="sm" variant="ghost" onClick={() => setShowPreview((p) => !p)}>
+                      {showPreview ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+                      {showPreview ? "Hide preview" : "Preview"}
+                    </Button>
+                    <Button asChild type="button" size="sm" variant="ghost">
+                      <a href={pdfPreviewUrl} target="_blank" rel="noopener noreferrer">
+                        <ExternalLink aria-hidden="true" /> Open
+                      </a>
+                    </Button>
+                  </span>
+                )}
                 {!busy && (
                   <span className="flex gap-1">
                     <Button type="button" size="sm" variant="ghost" onClick={() => inputRef.current?.click()}><RefreshCw aria-hidden="true" /> Replace</Button>
@@ -222,6 +240,9 @@ export function ProjectUploadBox({ batchId, teamId, resubmit }: { batchId: Entit
                   </span>
                 )}
               </div>
+              {showPreview && pdfPreviewUrl && (
+                <PdfPreview url={pdfPreviewUrl} title={`Preview of ${file.name}`} />
+              )}
               {progress !== null && (
                 <div className="space-y-1" data-testid="upload-progress">
                   <ProgressBar value={progress} label="Upload progress" />
