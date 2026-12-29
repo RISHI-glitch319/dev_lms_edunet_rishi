@@ -31,6 +31,17 @@ type EmailJob = TempPasswordJob | PasswordResetJob;
 
 const SMTP_TIMEOUT_MS = 10_000;
 
+const parseEmailAddress = (raw: string): { name?: string; email: string } => {
+  const match = /^\s*(?:"?([^"<]+?)"?\s*)?<([^<>@\s]+@[^<>@\s]+)>\s*$/.exec(raw);
+  if (match) {
+    return {
+      ...(match[1]?.trim() ? { name: match[1].trim() } : {}),
+      email: match[2].trim(),
+    };
+  }
+  return { email: raw.trim() };
+};
+
 let transporter: Transporter | null = null;
 const getTransporter = (): Transporter | null => {
   if (env.EMAIL_TRANSPORT !== "smtp" || !env.SMTP_HOST) return null;
@@ -262,9 +273,17 @@ class EmailWorker {
       return { status: "FAILED", error: "Simulated delivery failure for configured domain." };
     }
 
-    if (env.EMAIL_TRANSPORT !== "smtp") {
+    if (env.EMAIL_TRANSPORT === "mock") {
       // Safe mock transport for local dev / tests (no secret logged!)
       return { status: "SENT" };
+    }
+
+    if (env.EMAIL_TRANSPORT === "brevo") {
+      return this.deliverViaBrevo(to, subject, text, html);
+    }
+
+    if (env.EMAIL_TRANSPORT === "resend") {
+      return this.deliverViaResend(to, subject, text, html);
     }
 
     const smtp = getTransporter();
@@ -289,6 +308,94 @@ class EmailWorker {
       return { status: "FAILED", error: reason };
     } finally {
       if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async deliverViaBrevo(to: string, subject: string, text: string, html?: string): Promise<EmailSendResult> {
+    const apiKey = env.BREVO_API_KEY.trim();
+    if (!apiKey) {
+      return { status: "FAILED", error: "Brevo transport selected but BREVO_API_KEY is not configured." };
+    }
+    const sender = parseEmailAddress(env.EMAIL_FROM);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), SMTP_TIMEOUT_MS);
+    try {
+      const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: {
+          "api-key": apiKey,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          sender,
+          to: [{ email: to }],
+          subject,
+          textContent: text,
+          ...(html ? { htmlContent: html } : {}),
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        const reason = `Brevo API error (${res.status}): ${errText}`;
+        if (env.NODE_ENV !== "test") {
+          console.error(`[EmailWorker] Failed to send email to ${to}: ${reason}`);
+        }
+        return { status: "FAILED", error: reason };
+      }
+      return { status: "SENT" };
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : "Brevo delivery failed.";
+      if (env.NODE_ENV !== "test") {
+        console.error(`[EmailWorker] Failed to send email to ${to}: ${reason}`);
+      }
+      return { status: "FAILED", error: reason };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async deliverViaResend(to: string, subject: string, text: string, html?: string): Promise<EmailSendResult> {
+    const apiKey = env.RESEND_API_KEY.trim();
+    if (!apiKey) {
+      return { status: "FAILED", error: "Resend transport selected but RESEND_API_KEY is not configured." };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), SMTP_TIMEOUT_MS);
+    try {
+      const res = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from: env.EMAIL_FROM,
+          to: [to],
+          subject,
+          text,
+          ...(html ? { html } : {}),
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        const reason = `Resend API error (${res.status}): ${errText}`;
+        if (env.NODE_ENV !== "test") {
+          console.error(`[EmailWorker] Failed to send email to ${to}: ${reason}`);
+        }
+        return { status: "FAILED", error: reason };
+      }
+      return { status: "SENT" };
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : "Resend delivery failed.";
+      if (env.NODE_ENV !== "test") {
+        console.error(`[EmailWorker] Failed to send email to ${to}: ${reason}`);
+      }
+      return { status: "FAILED", error: reason };
+    } finally {
+      clearTimeout(timer);
     }
   }
 

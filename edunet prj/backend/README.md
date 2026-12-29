@@ -239,6 +239,7 @@ All routes are prefixed with `/api`. Protected routes require `Authorization: Be
 
 Set in `.env`:
 - **`EMAIL_TRANSPORT=mock`** (default for local dev): marks deliveries `SENT` without printing any plain-text password. Domains listed in `SIMULATE_EMAIL_FAIL_DOMAINS` (default `fail.example`) mark `FAILED` so you can test the `"Not sent"` / `"Resend"` UI workflow.
+- **`EMAIL_TRANSPORT=brevo`** (recommended on Render Free Tier, uses HTTPS port 443): sends real emails using `BREVO_API_KEY` and `EMAIL_FROM`.
 - **`EMAIL_TRANSPORT=smtp`**: sends real emails using `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, and `EMAIL_FROM`.
 
 ---

@@ -25,8 +25,10 @@ const envSchema = z.object({
   MAX_PROJECT_UPLOAD_MB: z.coerce.number().positive().default(20),
   MAX_IMPORT_CSV_MB: z.coerce.number().positive().default(5),
 
-  EMAIL_TRANSPORT: z.enum(["smtp", "mock"]).default("mock"),
+  EMAIL_TRANSPORT: z.enum(["smtp", "brevo", "resend", "mock"]).default("mock"),
   EMAIL_FROM: z.string().default("Edunet LMS <noreply@edunetfoundation.org>"),
+  BREVO_API_KEY: z.string().optional().default(""),
+  RESEND_API_KEY: z.string().optional().default(""),
   SMTP_HOST: z.string().optional().default(""),
   SMTP_PORT: z.coerce.number().int().positive().default(587),
   SMTP_SECURE: z
