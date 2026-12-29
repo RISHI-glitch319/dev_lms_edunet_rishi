@@ -32,14 +32,15 @@ type EmailJob = TempPasswordJob | PasswordResetJob;
 const SMTP_TIMEOUT_MS = 10_000;
 
 const parseEmailAddress = (raw: string): { name?: string; email: string } => {
-  const match = /^\s*(?:"?([^"<]+?)"?\s*)?<([^<>@\s]+@[^<>@\s]+)>\s*$/.exec(raw);
+  const cleaned = raw.trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+  const match = /^\s*(?:"?([^"<]+?)"?\s*)?<([^<>@\s]+@[^<>@\s]+)>\s*$/.exec(cleaned);
   if (match) {
     return {
       ...(match[1]?.trim() ? { name: match[1].trim() } : {}),
       email: match[2].trim(),
     };
   }
-  return { email: raw.trim() };
+  return { email: cleaned };
 };
 
 let transporter: Transporter | null = null;
@@ -312,9 +313,19 @@ class EmailWorker {
   }
 
   private async deliverViaBrevo(to: string, subject: string, text: string, html?: string): Promise<EmailSendResult> {
-    const apiKey = env.BREVO_API_KEY.trim();
+    const apiKey = env.BREVO_API_KEY.trim().replace(/^(['"])(.*)\1$/, "$2").trim();
     if (!apiKey) {
+      if (env.NODE_ENV !== "test") {
+        console.error("[EmailWorker] Brevo transport selected but BREVO_API_KEY is empty.");
+      }
       return { status: "FAILED", error: "Brevo transport selected but BREVO_API_KEY is not configured." };
+    }
+    if (apiKey.startsWith("xsmtpsib-")) {
+      const msg = "BREVO_API_KEY is an SMTP key (xsmtpsib-...). Generate a REST API key (xkeysib-...) under Brevo -> SMTP & API -> API Keys.";
+      if (env.NODE_ENV !== "test") {
+        console.error(`[EmailWorker] ${msg}`);
+      }
+      return { status: "FAILED", error: msg };
     }
     const sender = parseEmailAddress(env.EMAIL_FROM);
     const controller = new AbortController();
