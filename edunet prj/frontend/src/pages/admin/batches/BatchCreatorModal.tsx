@@ -76,7 +76,7 @@ export function BatchCreatorModal({ open, onOpenChange, batch }: { open: boolean
   const opts = useMemo(() => ({
     program: choices((programs.data ?? []).map((p) => ({ id: p.id, label: p.name, usable: p.status === "ACTIVE", note: "archived" })), batch?.program_id),
     institution: choices((institutions.data ?? []).map((i) => ({ id: i.id, label: `${i.name} (${i.code})`, usable: i.status === "ACTIVE", note: "archived" })), batch?.institution_id),
-    course: choices((courses.data ?? []).map((c) => ({ id: c.id, label: c.title, usable: c.is_published, note: "unpublished" })), batch?.course_id),
+    course: choices((courses.data ?? []).map((c) => ({ id: c.id, label: c.course_code ? `${c.course_code} · ${c.title}` : c.title, usable: c.is_published, note: "unpublished" })), batch?.course_id),
     trainer: choices(withCurrentTrainer((trainers.data ?? []).map((t) => ({ id: t.id, label: t.full_name, usable: t.is_active, note: "inactive" })), batch), batch?.trainer_id),
   }), [programs.data, institutions.data, courses.data, trainers.data, batch]);
 

@@ -96,8 +96,10 @@ function moduleForm(input: ModuleInput): FormData {
   const fd = new FormData();
   fd.append("title", input.title);
   fd.append("material_type", input.material_type);
-  if (input.material_type === "PDF" && input.file) fd.append("file", input.file);
-  if (input.material_type === "VIDEO_LINK" && input.material_url) fd.append("material_url", input.material_url);
+  if (input.file) fd.append("file", input.file);
+  if (input.material_url !== undefined) fd.append("material_url", input.material_url);
+  if (input.video_url !== undefined) fd.append("video_url", input.video_url);
+  if (input.remove_pdf) fd.append("remove_pdf", "true");
   return fd;
 }
 

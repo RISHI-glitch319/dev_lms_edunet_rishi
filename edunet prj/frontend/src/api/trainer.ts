@@ -95,7 +95,8 @@ export const useSession = (id: EntityId | undefined) =>
 export function useCreateSession(batchId: EntityId) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: { date: string; topic: string }) => api.post<AttendanceSession>(`/batches/${batchId}/attendance`, input),
+    mutationFn: (input: { date: string; time?: string; topic: string }) =>
+      api.post<AttendanceSession>(`/batches/${batchId}/attendance`, input),
     onSuccess: (created) => {
       qc.setQueryData<AttendanceSession[]>(keys.sessions(batchId), (old) =>
         old ? [created, ...old.filter((s) => String(s.id) !== String(created.id))] : [created],
@@ -168,6 +169,34 @@ export function useCreateQuestion(batchId: EntityId) {
     // Show the new question at once, then refetch to stay in step with the server.
     onSuccess: (q) => {
       qc.setQueryData<Question[]>(keys.questions(batchId), (old) => (old ? [q, ...old.filter((x) => String(x.id) !== String(q.id))] : [q]));
+      return qc.invalidateQueries({ queryKey: keys.questions(batchId) });
+    },
+  });
+}
+
+export function useUpdateQuestion(batchId: EntityId) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ questionId, input }: { questionId: EntityId; input: QuestionInput }) =>
+      api.put<Question>(`/batches/${batchId}/questions/${questionId}`, input),
+    onSuccess: (updated) => {
+      qc.setQueryData<Question[]>(keys.questions(batchId), (old) =>
+        old ? old.map((x) => (String(x.id) === String(updated.id) ? updated : x)) : [updated],
+      );
+      return qc.invalidateQueries({ queryKey: keys.questions(batchId) });
+    },
+  });
+}
+
+export function useDeleteQuestion(batchId: EntityId) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (questionId: EntityId) =>
+      api.delete<{ id: EntityId; deleted: boolean }>(`/batches/${batchId}/questions/${questionId}`),
+    onSuccess: (_res, questionId) => {
+      qc.setQueryData<Question[]>(keys.questions(batchId), (old) =>
+        old ? old.filter((x) => String(x.id) !== String(questionId)) : [],
+      );
       return qc.invalidateQueries({ queryKey: keys.questions(batchId) });
     },
   });

@@ -9,6 +9,7 @@ import { ApiError } from "@/api/client";
 import { ErrorCode } from "@/api/errorCodes";
 import type { EntityId, Institution, InstitutionInput } from "@/types/admin";
 import { INDIAN_STATES } from "@/lib/catalog";
+import { strictEmailSchema } from "@/lib/validation";
 import { FormDialog } from "@/components/admin/FormDialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -25,7 +26,7 @@ const schema = z.object({
   district: z.string().trim().min(1, "Enter the district"),
   contact_person: z.string().trim().min(1, "Enter the contact person"),
   contact_phone: z.string().trim().regex(/^[6-9]\d{9}$/, "Enter a 10-digit mobile number starting with 6–9"),
-  contact_email: z.string().trim().min(1, "Enter an email").email("Enter a valid email"),
+  contact_email: strictEmailSchema("Enter a valid email"),
 });
 type FormIn = z.input<typeof schema>;
 type FormOut = z.output<typeof schema>;

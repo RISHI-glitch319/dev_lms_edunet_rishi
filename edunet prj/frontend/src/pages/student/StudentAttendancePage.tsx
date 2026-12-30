@@ -1,7 +1,7 @@
 import { useParams } from "react-router-dom";
 import { CalendarCheck, CalendarX, ListChecks, Target } from "lucide-react";
 import { useMyAttendance } from "@/api/student";
-import { formatDate } from "@/lib/catalog";
+import { formatDate, formatTime } from "@/lib/catalog";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
@@ -74,12 +74,13 @@ export function StudentAttendancePage() {
             ) : (
               <Table>
                 <TableHeader>
-                  <TableRow><TableHead>Date</TableHead><TableHead>Topic</TableHead><TableHead>Status</TableHead></TableRow>
+                  <TableRow><TableHead>Date</TableHead><TableHead>Time</TableHead><TableHead>Topic</TableHead><TableHead>Status</TableHead></TableRow>
                 </TableHeader>
                 <TableBody>
                   {d.sessions.map((s, i) => (
                     <TableRow key={`${s.date}-${i}`} data-testid="my-session">
                       <TableCell className="whitespace-nowrap">{formatDate(s.date)}</TableCell>
+                      <TableCell className="whitespace-nowrap text-muted-foreground">{formatTime(s.time)}</TableCell>
                       <TableCell className="min-w-40">{s.topic}</TableCell>
                       <TableCell>
                         {s.status === "PRESENT" ? <Badge variant="success">Present</Badge> : s.status === "ABSENT" ? <Badge variant="destructive">Absent</Badge> : <Badge variant="muted">Not marked</Badge>}

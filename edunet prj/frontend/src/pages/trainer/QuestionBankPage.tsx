@@ -3,9 +3,9 @@ import { useParams } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { AlertCircle, CheckCircle2, Loader2, Lock, Plus, Search } from "lucide-react";
+import { AlertCircle, CheckCircle2, Loader2, Lock, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { useCreateQuestion, useQuestions } from "@/api/trainer";
+import { useCreateQuestion, useDeleteQuestion, useQuestions, useUpdateQuestion } from "@/api/trainer";
 import type { ApiError } from "@/api/client";
 import type { OptionKey, Question } from "@/types/learning";
 import { cn } from "@/lib/utils";
@@ -14,6 +14,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -24,17 +25,37 @@ import { TrainerBatchPicker, useTrainerBatch } from "./TrainerBatchPicker";
 const OPTIONS: OptionKey[] = ["A", "B", "C", "D"];
 const field = (label: string, max: number) => z.string().trim().min(1, `Enter ${label}`).max(max, `Keep it under ${max} characters`);
 
-const schema = z.object({
-  question_text: field("the question", 1000),
-  option_a: field("option A", 300),
-  option_b: field("option B", 300),
-  option_c: field("option C", 300),
-  option_d: field("option D", 300),
-  correct_option: z.enum(["A", "B", "C", "D"], { errorMap: () => ({ message: "Choose the correct option" }) }),
-});
+const optionKey = (k: OptionKey) => `option_${k.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d";
+
+const schema = z
+  .object({
+    question_text: field("the question", 1000),
+    option_a: field("option A", 300),
+    option_b: field("option B", 300),
+    option_c: field("option C", 300),
+    option_d: field("option D", 300),
+    correct_option: z.enum(["A", "B", "C", "D"], { errorMap: () => ({ message: "Choose the correct option" }) }),
+  })
+  .superRefine((v, ctx) => {
+    const seen = new Map<string, OptionKey>();
+    for (const k of OPTIONS) {
+      const name = optionKey(k);
+      const normalized = v[name].trim().toLowerCase();
+      if (!normalized) continue;
+      const first = seen.get(normalized);
+      if (first) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [name],
+          message: `Duplicate of Option ${first}. All options must be different.`,
+        });
+      } else {
+        seen.set(normalized, k);
+      }
+    }
+  });
 type Values = z.infer<typeof schema>;
 
-const optionKey = (k: OptionKey) => `option_${k.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d";
 // No correct option is chosen at first, so the radio group starts empty.
 const EMPTY: Partial<Values> = { question_text: "", option_a: "", option_b: "", option_c: "", option_d: "" };
 
@@ -48,6 +69,8 @@ export function QuestionBankPage() {
   const { batch } = useTrainerBatch(id);
   const questions = useQuestions(id);
   const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState<Question | null>(null);
+  const [deleting, setDeleting] = useState<Question | null>(null);
   const closed = batch?.status === "CLOSED";
 
   if (questions.isError) {
@@ -95,19 +118,65 @@ export function QuestionBankPage() {
             <EmptyState title="No questions match" action={<Button variant="outline" size="sm" onClick={() => setQuery("")}>Clear search</Button>} />
           ) : (
             <ol className="divide-y" aria-label="Questions">
-              {shown.map((x) => <QuestionItem key={String(x.id)} q={x} />)}
+              {shown.map((x) => (
+                <QuestionItem
+                  key={String(x.id)}
+                  q={x}
+                  disabled={closed}
+                  onEdit={() => setEditing(x)}
+                  onDelete={() => setDeleting(x)}
+                />
+              ))}
             </ol>
           )}
         </Card>
       </div>
+
+      <EditQuestionDialog
+        batchId={id}
+        question={editing}
+        onClose={() => setEditing(null)}
+      />
+      <DeleteQuestionDialog
+        batchId={id}
+        question={deleting}
+        onClose={() => setDeleting(null)}
+      />
     </div>
   );
 }
 
-function QuestionItem({ q }: { q: Question }) {
+function QuestionItem({ q, disabled, onEdit, onDelete }: { q: Question; disabled: boolean; onEdit: () => void; onDelete: () => void }) {
   return (
     <li className="space-y-2 p-4" data-testid="question-item">
-      <p className="whitespace-pre-wrap break-words font-medium">{q.question_text}</p>
+      <div className="flex items-start justify-between gap-3">
+        <p className="min-w-0 flex-1 whitespace-pre-wrap break-words font-medium">{q.question_text}</p>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onEdit}
+            disabled={disabled}
+            aria-label="Edit question"
+            title={disabled ? "Batch is closed" : "Edit question"}
+          >
+            <Pencil className="size-4" aria-hidden="true" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onDelete}
+            disabled={disabled}
+            aria-label="Delete question"
+            title={disabled ? "Batch is closed" : "Delete question"}
+            className="text-destructive hover:text-destructive"
+          >
+            <Trash2 className="size-4" aria-hidden="true" />
+          </Button>
+        </div>
+      </div>
       <ul className="grid gap-1.5 sm:grid-cols-2">
         {OPTIONS.map((k) => {
           const correct = q.correct_option === k;
@@ -210,5 +279,151 @@ function QuestionForm({ batchId, disabled }: { batchId: string; disabled: boolea
         </form>
       </CardContent>
     </Card>
+  );
+}
+
+function EditQuestionDialog({ batchId, question, onClose }: { batchId: string; question: Question | null; onClose: () => void }) {
+  return (
+    <Dialog open={!!question} onOpenChange={(o) => { if (!o) onClose(); }}>
+      <DialogContent className="max-w-xl">
+        <DialogHeader>
+          <DialogTitle>Edit question</DialogTitle>
+          <DialogDescription>Update the question text, options, or correct answer.</DialogDescription>
+        </DialogHeader>
+        {question && <EditQuestionForm key={String(question.id)} batchId={batchId} question={question} onClose={onClose} />}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EditQuestionForm({ batchId, question, onClose }: { batchId: string; question: Question; onClose: () => void }) {
+  const update = useUpdateQuestion(batchId);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const inFlight = useRef(false);
+  const { register, handleSubmit, setError, formState: { errors } } = useForm<Values>({
+    resolver: zodResolver(schema),
+    defaultValues: {
+      question_text: question.question_text,
+      option_a: question.option_a,
+      option_b: question.option_b,
+      option_c: question.option_c,
+      option_d: question.option_d,
+      correct_option: question.correct_option,
+    },
+  });
+
+  const onSubmit = async (v: Values) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setServerError(null);
+    try {
+      await update.mutateAsync({ questionId: question.id, input: v });
+      toast.success("Question updated");
+      onClose();
+    } catch (e) {
+      const err = e as ApiError;
+      const fields = err.details?.fields as Record<string, string | string[]> | undefined;
+      if (fields && typeof fields === "object") {
+        for (const [k, msg] of Object.entries(fields)) {
+          if (k === "question_text" || k === "option_a" || k === "option_b" || k === "option_c" || k === "option_d" || k === "correct_option") {
+            const first = Array.isArray(msg) ? msg[0] : msg;
+            if (first) setError(k, { type: "server", message: String(first) });
+          }
+        }
+      }
+      setServerError(err.message || "Couldn't update the question. Try again.");
+    } finally {
+      inFlight.current = false;
+    }
+  };
+
+  return (
+    <form onSubmit={handleSubmit(onSubmit)} noValidate>
+      <fieldset disabled={update.isPending} className="space-y-3">
+        {serverError && <Alert variant="destructive"><AlertCircle /><AlertDescription>{serverError}</AlertDescription></Alert>}
+        <FormField id="edit-q-text" label="Question" error={errors.question_text?.message}>
+          <Textarea id="edit-q-text" rows={3} aria-invalid={!!errors.question_text} {...register("question_text")} />
+        </FormField>
+        {OPTIONS.map((k) => {
+          const name = optionKey(k);
+          return (
+            <FormField key={k} id={`edit-q-${name}`} label={`Option ${k}`} error={errors[name]?.message}>
+              <Input id={`edit-q-${name}`} aria-invalid={!!errors[name]} {...register(name)} />
+            </FormField>
+          );
+        })}
+        <fieldset aria-describedby={errors.correct_option ? "edit-q-correct-error" : undefined}>
+          <legend className="mb-1.5 text-sm font-medium">Correct option</legend>
+          <div className="flex flex-wrap gap-2">
+            {OPTIONS.map((k) => (
+              <label key={k} className="flex cursor-pointer items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm has-[:checked]:border-primary has-[:checked]:bg-primary/10">
+                <input type="radio" value={k} className="accent-[var(--color-primary)]" {...register("correct_option")} />
+                {k}
+              </label>
+            ))}
+          </div>
+          {errors.correct_option && <p id="edit-q-correct-error" className="mt-1.5 text-xs text-destructive">{errors.correct_option.message}</p>}
+        </fieldset>
+        <DialogFooter className="pt-2">
+          <Button type="button" variant="outline" onClick={onClose} disabled={update.isPending}>Cancel</Button>
+          <Button type="submit">
+            {update.isPending && <Loader2 className="animate-spin" aria-hidden="true" />}
+            {update.isPending ? "Saving…" : "Save changes"}
+          </Button>
+        </DialogFooter>
+      </fieldset>
+    </form>
+  );
+}
+
+function DeleteQuestionDialog({ batchId, question, onClose }: { batchId: string; question: Question | null; onClose: () => void }) {
+  const remove = useDeleteQuestion(batchId);
+  const [serverError, setServerError] = useState<string | null>(null);
+
+  const handleClose = () => {
+    setServerError(null);
+    onClose();
+  };
+
+  const onConfirm = async () => {
+    if (!question || remove.isPending) return;
+    setServerError(null);
+    try {
+      await remove.mutateAsync(question.id);
+      toast.success("Question deleted");
+      handleClose();
+    } catch (e) {
+      const err = e as ApiError;
+      setServerError(err.message || "Couldn't delete this question.");
+    }
+  };
+
+  return (
+    <Dialog open={!!question} onOpenChange={(o) => { if (!o && !remove.isPending) handleClose(); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Delete question?</DialogTitle>
+          <DialogDescription>
+            This permanently removes the question from the question bank. Questions already published under a test can't be deleted.
+          </DialogDescription>
+        </DialogHeader>
+        {question && (
+          <p className="rounded-md border bg-muted/50 px-3 py-2 text-sm break-words">{question.question_text}</p>
+        )}
+        {serverError && (
+          <Alert variant="destructive">
+            <AlertCircle />
+            <AlertDescription>{serverError}</AlertDescription>
+          </Alert>
+        )}
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={handleClose} disabled={remove.isPending}>Cancel</Button>
+          <Button type="button" variant="destructive" onClick={onConfirm} disabled={remove.isPending}>
+            {remove.isPending && <Loader2 className="animate-spin" aria-hidden="true" />}
+            {remove.isPending ? "Deleting…" : "Delete question"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

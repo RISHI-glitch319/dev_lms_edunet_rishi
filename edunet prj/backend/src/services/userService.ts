@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getDb, withTransaction, type Queryable } from "../db/pool.js";
-import { phone10Schema } from "../middleware/validate.js";
+import { phone10Schema, strictEmailSchema } from "../middleware/validate.js";
 import { ApiError, ErrorCode } from "../types/api.js";
 import type { EmailStatus, PublicUserSummary, Role, UserRow } from "../types/domain.js";
 import { generateTemporaryPassword, hashPassword } from "../utils/password.js";
@@ -11,7 +11,7 @@ const STUDENT_GENDERS = ["FEMALE", "MALE", "OTHER"] as const;
 
 const userFieldShape = {
   full_name: z.string().trim().min(1, "Full name is required").max(160),
-  email: z.string().trim().email("Enter a valid email").transform((v) => v.toLowerCase()),
+  email: strictEmailSchema("Enter a valid email").transform((v) => v.toLowerCase()),
   phone: phone10Schema,
   role: z.enum(USER_ROLES),
   year: z.coerce.number().int().min(1).max(4).optional().nullable(),

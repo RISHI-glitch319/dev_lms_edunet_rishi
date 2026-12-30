@@ -20,6 +20,20 @@ export const parseOptionalIdQuery = (raw: unknown, label = "ID"): number | undef
   return parseIdParam(trimmed, label);
 };
 
+export const STRICT_EMAIL_RE =
+  /^[A-Za-z0-9](?:[A-Za-z0-9._%+-]*[A-Za-z0-9])?@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}$/;
+
+export const strictEmailSchema = (message = "Enter a valid email") =>
+  z
+    .string()
+    .trim()
+    .min(1, message)
+    .max(254, "That email is too long")
+    .refine(
+      (v) => !v.includes("..") && STRICT_EMAIL_RE.test(v),
+      message,
+    );
+
 export const phone10Schema = z
   .string()
   .trim()
@@ -33,3 +47,45 @@ export const isoDateSchema = z
     const parsed = new Date(`${value}T00:00:00Z`);
     return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
   }, "Invalid calendar date");
+
+const MCQ_OPTION_KEYS = [
+  ["option_a", "A"],
+  ["option_b", "B"],
+  ["option_c", "C"],
+  ["option_d", "D"],
+] as const;
+
+export type McqOptionField = (typeof MCQ_OPTION_KEYS)[number][0];
+
+export function findDuplicateMcqOptions(
+  values: Partial<Record<McqOptionField, string>>,
+): Array<{ key: McqOptionField; label: string; duplicateOf: string }> {
+  const seen = new Map<string, string>();
+  const duplicates: Array<{ key: McqOptionField; label: string; duplicateOf: string }> = [];
+  for (const [key, label] of MCQ_OPTION_KEYS) {
+    const raw = values[key];
+    if (typeof raw !== "string") continue;
+    const normalized = raw.trim().toLowerCase();
+    if (!normalized) continue;
+    const first = seen.get(normalized);
+    if (first) {
+      duplicates.push({ key, label, duplicateOf: first });
+    } else {
+      seen.set(normalized, label);
+    }
+  }
+  return duplicates;
+}
+
+export function addDuplicateOptionIssues(
+  values: Partial<Record<McqOptionField, string>>,
+  ctx: z.RefinementCtx,
+): void {
+  for (const dup of findDuplicateMcqOptions(values)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: [dup.key],
+      message: `Duplicate of Option ${dup.duplicateOf}. All options must be different.`,
+    });
+  }
+}

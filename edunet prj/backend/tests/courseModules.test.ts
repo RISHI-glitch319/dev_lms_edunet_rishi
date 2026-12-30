@@ -634,4 +634,85 @@ describe("Super Admin Course & Learning Module Management", () => {
     expect(downloadRes.status).toBe(200);
     expect(downloadRes.headers["content-type"]).toContain("application/pdf");
   });
+
+  it("supports unique course_code, dual PDF + video_url modules, and strict email validation", async () => {
+    const validPdf = Buffer.from("%PDF-1.4\n% dual module test\n%%EOF\n");
+
+    // Custom course_code + duplicate detection
+    const first = await request(app)
+      .post("/api/courses")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ course_code: "py-101", title: "Python Basics", description: "First" });
+    expect(first.status).toBe(201);
+    expect(first.body.data.course_code).toBe("PY-101");
+
+    const dupCode = await request(app)
+      .post("/api/courses")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ course_code: "PY-101", title: "Python Basics", description: "Dup" });
+    expect(dupCode.status).toBe(409);
+    expect(dupCode.body.error_code).toBe("DUPLICATE_COURSE_CODE");
+
+    // Same title with different course_code is allowed and auto-generates if omitted
+    const second = await request(app)
+      .post("/api/courses")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ title: "Python Basics", description: "Second" });
+    expect(second.status).toBe(201);
+    expect(second.body.data.course_code).toMatch(/^CRS-\d+/);
+    expect(second.body.data.course_code).not.toBe("PY-101");
+
+    // Dual PDF + video_url module
+    const dualRes = await request(app)
+      .post(`/api/courses/${first.body.data.id}/modules`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .field("title", "Dual Material Module")
+      .field("material_type", "PDF")
+      .field("video_url", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+      .attach("file", validPdf, { filename: "dual.pdf", contentType: "application/pdf" });
+    expect(dualRes.status).toBe(201);
+    expect(dualRes.body.data.material_type).toBe("PDF");
+    expect(dualRes.body.data.video_url).toBe("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+    expect(dualRes.body.data.materials).toHaveLength(2);
+
+    // Removing PDF while keeping video_url converts cleanly to VIDEO_LINK
+    const removePdfRes = await request(app)
+      .put(`/api/courses/${first.body.data.id}/modules/${dualRes.body.data.id}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .field("title", "Dual Material Module")
+      .field("video_url", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+      .field("remove_pdf", "true");
+    expect(removePdfRes.status).toBe(200);
+    expect(removePdfRes.body.data.material_type).toBe("VIDEO_LINK");
+    expect(removePdfRes.body.data.material_url).toBe("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+    expect(removePdfRes.body.data.materials).toHaveLength(1);
+
+    // Strict email validation on institutions and users
+    for (const badEmail of ["abc@gmail.c", "abc..def@gmail.com", "abc@domain.123", "abc@.com"]) {
+      const badInst = await request(app)
+        .post("/api/institutions")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({
+          name: "Bad Email College",
+          code: "BAD-EML-1",
+          state: "Telangana",
+          district: "Hyderabad",
+          contact_person: "Test",
+          contact_phone: "9876543210",
+          contact_email: badEmail,
+        });
+      expect(badInst.status).toBe(400);
+
+      const badUser = await request(app)
+        .post("/api/users")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({
+          full_name: "Bad Email User",
+          email: badEmail,
+          phone: "9876543219",
+          role: "TRAINER",
+        });
+      expect(badUser.status).toBe(400);
+    }
+  });
 });

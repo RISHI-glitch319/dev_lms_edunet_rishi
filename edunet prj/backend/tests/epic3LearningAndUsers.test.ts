@@ -1500,6 +1500,14 @@ describe("User Directory v2, CSV Import v2, and Epic 3 Trainer/Student APIs", ()
     });
 
     it("creates sessions, blocks future/duplicate/closed dates, saves attendance, and calculates summary & flags", async () => {
+      const beforeStartRes = await request(app)
+        .post(`/api/batches/${batchId}/attendance`)
+        .set("Authorization", `Bearer ${trainerAToken}`)
+        .send({ date: "2026-01-09", topic: "Before batch start" });
+      expect(beforeStartRes.status).toBe(400);
+      expect(beforeStartRes.body.error_code).toBe("VALIDATION_ERROR");
+      expect(beforeStartRes.body.details.fields.date).toBeDefined();
+
       const futureRes = await request(app)
         .post(`/api/batches/${batchId}/attendance`)
         .set("Authorization", `Bearer ${trainerAToken}`)
@@ -1532,8 +1540,9 @@ describe("User Directory v2, CSV Import v2, and Epic 3 Trainer/Student APIs", ()
       const s1Res = await request(app)
         .post(`/api/batches/${batchId}/attendance`)
         .set("Authorization", `Bearer ${trainerAToken}`)
-        .send({ date: "2026-01-12", topic: "Green Tech Intro" });
+        .send({ date: "2026-01-12", time: "10:30", topic: "Green Tech Intro" });
       expect(s1Res.status).toBe(201);
+      expect(s1Res.body.data.time).toBe("10:30");
       session1Id = s1Res.body.data.id;
 
       // Duplicate date returns DUPLICATE_SESSION + session_id
@@ -1949,6 +1958,92 @@ describe("User Directory v2, CSV Import v2, and Epic 3 Trainer/Student APIs", ()
       expect(listQ.body.data).toHaveLength(1);
       expect(listQ.body.data[0].correct_option).toBe("A");
 
+      // Duplicate MCQ options rejected (case-insensitive & trimmed)
+      const dupOptCreate = await request(app)
+        .post(`/api/batches/${batchId}/questions`)
+        .set("Authorization", `Bearer ${trainerAToken}`)
+        .send({
+          question_text: "Duplicate options test?",
+          option_a: "Solar",
+          option_b: " solar ",
+          option_c: "Tidal",
+          option_d: "Wind",
+          correct_option: "A",
+        });
+      expect(dupOptCreate.status).toBe(400);
+      expect(dupOptCreate.body.error_code).toBe("VALIDATION_ERROR");
+      expect(dupOptCreate.body.details.fields.option_b).toBeDefined();
+
+      // Edit existing question (PUT) succeeds and rejects duplicate options
+      const q1Id = createdQ.body.data.id as number;
+      const dupOptEdit = await request(app)
+        .put(`/api/batches/${batchId}/questions/${q1Id}`)
+        .set("Authorization", `Bearer ${trainerAToken}`)
+        .send({
+          question_text: "Updated?",
+          option_a: "Hydro",
+          option_b: "Wind",
+          option_c: "HYDRO",
+          option_d: "Geothermal",
+          correct_option: "A",
+        });
+      expect(dupOptEdit.status).toBe(400);
+      expect(dupOptEdit.body.error_code).toBe("VALIDATION_ERROR");
+      expect(dupOptEdit.body.details.fields.option_c).toBeDefined();
+
+      const editedQ = await request(app)
+        .put(`/api/batches/${batchId}/questions/${q1Id}`)
+        .set("Authorization", `Bearer ${trainerAToken}`)
+        .send({
+          question_text: "Which renewable energy source uses photovoltaic (PV) cells?",
+          option_a: "Solar energy",
+          option_b: "Wind",
+          option_c: "Tidal",
+          option_d: "Geothermal",
+          correct_option: "A",
+        });
+      expect(editedQ.status).toBe(200);
+      expect(editedQ.body.data.option_a).toBe("Solar energy");
+
+      // Delete is blocked when question is published under a test
+      const pubTestRes = await db.query<{ id: number }>(
+        `INSERT INTO tests (course_id, batch_id, title, module_ids, question_count, duration_min, shuffle, status, is_published, question_ids, opens_at, closes_at)
+         VALUES ($1, $2, 'Published Check Test', '[]'::jsonb, 1, 15, TRUE, 'READY', TRUE, $3::jsonb, NOW() - INTERVAL '1 hour', NOW() + INTERVAL '1 hour')
+         RETURNING id`,
+        [publishedCourseId, batchId, JSON.stringify([q1Id])],
+      );
+      const blockedDel = await request(app)
+        .delete(`/api/batches/${batchId}/questions/${q1Id}`)
+        .set("Authorization", `Bearer ${trainerAToken}`);
+      expect(blockedDel.status).toBe(409);
+      expect(blockedDel.body.error_code).toBe("QUESTION_IN_USE");
+      await db.query(`DELETE FROM tests WHERE id = $1`, [pubTestRes.rows[0].id]);
+
+      // Unused question can be deleted cleanly
+      const spareQ = await request(app)
+        .post(`/api/batches/${batchId}/questions`)
+        .set("Authorization", `Bearer ${trainerAToken}`)
+        .send({
+          question_text: "Temporary question to delete?",
+          option_a: "Alpha",
+          option_b: "Beta",
+          option_c: "Gamma",
+          option_d: "Delta",
+          correct_option: "C",
+        });
+      expect(spareQ.status).toBe(201);
+      const spareDel = await request(app)
+        .delete(`/api/batches/${batchId}/questions/${spareQ.body.data.id}`)
+        .set("Authorization", `Bearer ${trainerAToken}`);
+      expect(spareDel.status).toBe(200);
+      expect(spareDel.body.data).toEqual({ id: spareQ.body.data.id, deleted: true });
+
+      const afterDelList = await request(app)
+        .get(`/api/batches/${batchId}/questions`)
+        .set("Authorization", `Bearer ${trainerAToken}`);
+      expect(afterDelList.status).toBe(200);
+      expect(afterDelList.body.data).toHaveLength(1);
+
       // Other batch owned by the same trainer on the same course does not see batchId's questions
       const otherBatchQ = await request(app)
         .get(`/api/batches/${closedBatchId}/questions`)
@@ -2264,7 +2359,7 @@ describe("User Directory v2, CSV Import v2, and Epic 3 Trainer/Student APIs", ()
 
       // Published course with 0 modules handles progress_pct safely without NaN / division by zero
       const zeroCourseRes = await db.query<{ id: number }>(
-        `INSERT INTO courses (title, description, is_published) VALUES ('Empty Pub Course', '', TRUE) RETURNING id`,
+        `INSERT INTO courses (course_code, title, description, is_published) VALUES ('EMPTY-PUB-1', 'Empty Pub Course', '', TRUE) RETURNING id`,
       );
       const zeroBatchRes = await request(app)
         .post("/api/batches")

@@ -50,12 +50,43 @@ const moveModuleToPosition = async (
   }
 };
 
+const courseCodeSchema = z
+  .string()
+  .trim()
+  .min(1, "Course code is required")
+  .max(50, "Course code must be 50 characters or fewer")
+  .regex(/^[A-Za-z0-9-]+$/, "Course code can only contain letters, numbers, and hyphens")
+  .transform((v) => v.toUpperCase());
+
 export const createCourseSchema = z.object({
+  course_code: z
+    .union([courseCodeSchema, z.literal("")])
+    .optional()
+    .transform((v) => (v ? v : undefined)),
   title: z.string().trim().min(1, "Course title is required").max(200),
   description: z.string().trim().max(2000).default(""),
 });
 
-export const updateCourseSchema = createCourseSchema.partial();
+export const updateCourseSchema = z.object({
+  course_code: courseCodeSchema.optional(),
+  title: z.string().trim().min(1, "Course title is required").max(200).optional(),
+  description: z.string().trim().max(2000).optional(),
+});
+
+async function generateNextCourseCode(client: Queryable): Promise<string> {
+  const res = await client.query<{ max_id: number }>(`SELECT COALESCE(MAX(id), 0)::int AS max_id FROM courses`);
+  let seq = Number(res.rows[0]?.max_id ?? 0) + 1;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const candidate = `CRS-${String(seq).padStart(3, "0")}`;
+    const exists = await client.query<{ id: number }>(
+      `SELECT id FROM courses WHERE UPPER(course_code) = UPPER($1)`,
+      [candidate],
+    );
+    if (!exists.rows[0]) return candidate;
+    seq += 1;
+  }
+  return `CRS-${Date.now()}`;
+}
 
 export const reorderModulesSchema = z.object({
   module_ids: z.array(z.coerce.number().int().positive()).min(1, "Provide module_ids to reorder"),
@@ -94,16 +125,38 @@ const persistUploadedModulePdf = async (file: Express.Multer.File): Promise<stri
   return toSupabaseRef(objectKey);
 };
 
-const serializeModule = (m: CourseModuleRow): CourseModuleRow & { file_name: string | null; file_size: number | null } => {
+const serializeModule = (
+  m: CourseModuleRow,
+): CourseModuleRow & {
+  file_name: string | null;
+  file_size: number | null;
+  video_url: string | null;
+  materials: Array<{ type: "PDF" | "VIDEO_LINK"; url: string; title: string }>;
+} => {
   const size = m.file_size_bytes === null ? null : Number(m.file_size_bytes);
+  const materialUrl = isStoredPdfRef(m.material_url)
+    ? `/api/courses/${m.course_id}/modules/${m.id}/material`
+    : m.material_url;
+  const videoUrl = m.video_url?.trim() || null;
+  const materials: Array<{ type: "PDF" | "VIDEO_LINK"; url: string; title: string }> = [];
+  if (m.material_type === "PDF" && materialUrl) {
+    materials.push({ type: "PDF", url: materialUrl, title: m.original_filename ?? m.title });
+    if (videoUrl) {
+      materials.push({ type: "VIDEO_LINK", url: videoUrl, title: m.title });
+    }
+  } else if (m.material_type === "VIDEO_LINK" && materialUrl) {
+    materials.push({ type: "VIDEO_LINK", url: materialUrl, title: m.title });
+  } else if (videoUrl) {
+    materials.push({ type: "VIDEO_LINK", url: videoUrl, title: m.title });
+  }
   return {
     ...m,
     file_size_bytes: size,
     file_name: m.original_filename,
     file_size: size,
-    material_url: isStoredPdfRef(m.material_url)
-      ? `/api/courses/${m.course_id}/modules/${m.id}/material`
-      : m.material_url,
+    material_url: materialUrl,
+    video_url: videoUrl,
+    materials,
   };
 };
 
@@ -149,23 +202,56 @@ export const courseService = {
   },
 
   async create(input: z.infer<typeof createCourseSchema>): Promise<CourseRow> {
-    const res = await getDb().query<CourseRow>(
-      `INSERT INTO courses (title, description, is_published)
-       VALUES ($1, $2, FALSE)
+    const db = getDb();
+    let courseCode = input.course_code;
+    if (courseCode) {
+      const dup = await db.query<{ id: number }>(
+        `SELECT id FROM courses WHERE UPPER(course_code) = UPPER($1)`,
+        [courseCode],
+      );
+      if (dup.rows[0]) {
+        throw new ApiError(
+          409,
+          ErrorCode.DUPLICATE_COURSE_CODE,
+          `A course with code "${courseCode}" already exists.`,
+          { field: "course_code" },
+        );
+      }
+    } else {
+      courseCode = await generateNextCourseCode(db);
+    }
+    const res = await db.query<CourseRow>(
+      `INSERT INTO courses (course_code, title, description, is_published)
+       VALUES ($1, $2, $3, FALSE)
        RETURNING *`,
-      [input.title, input.description],
+      [courseCode, input.title, input.description],
     );
     return { ...res.rows[0], module_count: 0 };
   },
 
   async update(id: number, input: z.infer<typeof updateCourseSchema>): Promise<CourseRow> {
     const existing = await this.getById(id, "SUPER_ADMIN");
+    const nextCode = input.course_code ?? existing.course_code;
+    if (nextCode && nextCode.toUpperCase() !== String(existing.course_code ?? "").toUpperCase()) {
+      const dup = await getDb().query<{ id: number }>(
+        `SELECT id FROM courses WHERE UPPER(course_code) = UPPER($1) AND id <> $2`,
+        [nextCode, id],
+      );
+      if (dup.rows[0]) {
+        throw new ApiError(
+          409,
+          ErrorCode.DUPLICATE_COURSE_CODE,
+          `A course with code "${nextCode}" already exists.`,
+          { field: "course_code" },
+        );
+      }
+    }
     const res = await getDb().query<CourseRow>(
       `UPDATE courses
-       SET title = $1, description = $2, updated_at = NOW()
-       WHERE id = $3
+       SET course_code = $1, title = $2, description = $3, updated_at = NOW()
+       WHERE id = $4
        RETURNING *`,
-      [input.title ?? existing.title, input.description ?? existing.description, id],
+      [nextCode, input.title ?? existing.title, input.description ?? existing.description, id],
     );
     return { ...res.rows[0], module_count: existing.module_count };
   },
@@ -176,6 +262,7 @@ export const courseService = {
       title?: string;
       material_type?: string;
       material_url?: string;
+      video_url?: string;
       sequence_order?: number | string;
     },
     file?: Express.Multer.File,
@@ -196,9 +283,11 @@ export const courseService = {
       });
     }
 
-    const rawType = typeof payload.material_type === "string" ? payload.material_type : undefined;
-    const materialType = (rawType ?? (file ? "PDF" : "VIDEO_LINK")).toUpperCase();
-    if (materialType !== "PDF" && materialType !== "VIDEO_LINK") {
+    const rawUrl = typeof payload.material_url === "string" ? payload.material_url.trim() : "";
+    const explicitVideoUrl = typeof payload.video_url === "string" ? payload.video_url.trim() : "";
+    const rawType = typeof payload.material_type === "string" ? payload.material_type.trim().toUpperCase() : undefined;
+
+    if (rawType !== undefined && rawType !== "PDF" && rawType !== "VIDEO_LINK") {
       if (file) safeUnlink(file.path);
       throw new ApiError(
         400,
@@ -207,31 +296,50 @@ export const courseService = {
       );
     }
 
+    if (explicitVideoUrl && !isSafeHttpUrl(explicitVideoUrl)) {
+      if (file) safeUnlink(file.path);
+      throw new ApiError(
+        400,
+        ErrorCode.VALIDATION_ERROR,
+        "Enter a valid http:// or https:// video link.",
+        { fields: { video_url: ["Must be a valid http:// or https:// URL."] } },
+      );
+    }
+
+    let materialType: "PDF" | "VIDEO_LINK";
     let storedUrl: string;
+    let storedVideoUrl: string | null = null;
     let originalFilename: string | null = null;
     let fileSizeBytes: number | null = null;
-    const rawUrl = typeof payload.material_url === "string" ? payload.material_url.trim() : "";
 
-    if (materialType === "PDF") {
-      if (file) {
-        if (!verifyPdfMagicBytes(file.path)) {
-          safeUnlink(file.path);
-          throw new ApiError(
-            400,
-            ErrorCode.INVALID_FILE_TYPE,
-            "Uploaded file is not a valid PDF document.",
-          );
-        }
-        try {
-          storedUrl = await persistUploadedModulePdf(file);
-        } catch (err) {
-          safeUnlink(file.path);
-          throw err;
-        }
-        originalFilename = file.originalname;
-        fileSizeBytes = file.size;
-      } else if (rawUrl && isSafeHttpUrl(rawUrl)) {
+    if (file) {
+      if (rawType === "VIDEO_LINK" && !explicitVideoUrl) {
+        safeUnlink(file.path);
+        throw new ApiError(400, ErrorCode.VALIDATION_ERROR, "PDF upload requires material_type=PDF.");
+      }
+      if (!verifyPdfMagicBytes(file.path)) {
+        safeUnlink(file.path);
+        throw new ApiError(
+          400,
+          ErrorCode.INVALID_FILE_TYPE,
+          "Uploaded file is not a valid PDF document.",
+        );
+      }
+      try {
+        storedUrl = await persistUploadedModulePdf(file);
+      } catch (err) {
+        safeUnlink(file.path);
+        throw err;
+      }
+      materialType = "PDF";
+      storedVideoUrl = explicitVideoUrl || null;
+      originalFilename = file.originalname;
+      fileSizeBytes = file.size;
+    } else if (rawType === "PDF") {
+      if (rawUrl && isSafeHttpUrl(rawUrl)) {
+        materialType = "PDF";
         storedUrl = rawUrl;
+        storedVideoUrl = explicitVideoUrl || null;
       } else {
         throw new ApiError(
           400,
@@ -240,16 +348,18 @@ export const courseService = {
         );
       }
     } else {
-      if (file) safeUnlink(file.path);
-      if (!rawUrl || !isSafeHttpUrl(rawUrl)) {
+      const candidateVideo = explicitVideoUrl || rawUrl;
+      if (!candidateVideo || !isSafeHttpUrl(candidateVideo)) {
         throw new ApiError(
           400,
           ErrorCode.VALIDATION_ERROR,
-          "Enter a valid http:// or https:// video link.",
+          "Upload a PDF file, provide a valid http:// or https:// video link, or both.",
           { fields: { material_url: ["Must be a valid http:// or https:// URL."] } },
         );
       }
-      storedUrl = rawUrl;
+      materialType = "VIDEO_LINK";
+      storedUrl = candidateVideo;
+      storedVideoUrl = null;
     }
 
     let desiredOrder: number | undefined;
@@ -272,11 +382,11 @@ export const courseService = {
         const nextOrder = Number(maxRes.rows[0]?.max_order ?? 0) + 1;
         const inserted = await client.query<CourseModuleRow>(
           `INSERT INTO course_modules (
-             course_id, title, sequence_order, material_type, material_url,
+             course_id, title, sequence_order, material_type, material_url, video_url,
              original_filename, file_size_bytes
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
            RETURNING *`,
-          [courseId, title, nextOrder, materialType, storedUrl, originalFilename, fileSizeBytes],
+          [courseId, title, nextOrder, materialType, storedUrl, storedVideoUrl, originalFilename, fileSizeBytes],
         );
         const row = inserted.rows[0];
         if (desiredOrder !== undefined && desiredOrder < nextOrder) {
@@ -305,6 +415,8 @@ export const courseService = {
       title?: string;
       material_type?: string;
       material_url?: string;
+      video_url?: string;
+      remove_pdf?: string | boolean;
       sequence_order?: number | string;
     },
     file?: Express.Multer.File,
@@ -341,21 +453,37 @@ export const courseService = {
       if (file) safeUnlink(file.path);
       throw new ApiError(400, ErrorCode.VALIDATION_ERROR, "material_type must be PDF or VIDEO_LINK.");
     }
-    const nextType = (payload.material_type ?? (file ? "PDF" : existing.material_type)).toUpperCase();
-    if (nextType !== "PDF" && nextType !== "VIDEO_LINK") {
+
+    const hasVideoUrlField = payload.video_url !== undefined;
+    const explicitVideoUrl = typeof payload.video_url === "string" ? payload.video_url.trim() : undefined;
+    if (explicitVideoUrl && !isSafeHttpUrl(explicitVideoUrl)) {
+      if (file) safeUnlink(file.path);
+      throw new ApiError(
+        400,
+        ErrorCode.VALIDATION_ERROR,
+        "Enter a valid http:// or https:// video link.",
+        { fields: { video_url: ["Must be a valid http:// or https:// URL."] } },
+      );
+    }
+
+    const removePdf = payload.remove_pdf === true || payload.remove_pdf === "true";
+    const rawUrl = typeof payload.material_url === "string" ? payload.material_url.trim() : undefined;
+    const rawType = payload.material_type?.trim().toUpperCase();
+    if (rawType !== undefined && rawType !== "PDF" && rawType !== "VIDEO_LINK") {
       if (file) safeUnlink(file.path);
       throw new ApiError(400, ErrorCode.VALIDATION_ERROR, "material_type must be PDF or VIDEO_LINK.");
     }
 
+    let nextType: "PDF" | "VIDEO_LINK" = existing.material_type;
     let nextUrl = existing.material_url;
+    let nextVideoUrl: string | null = existing.video_url?.trim() || null;
     let nextFilename = existing.original_filename;
     let nextSize = existing.file_size_bytes;
     let oldRefToDelete: string | null = null;
     let newUploadedRef: string | null = null;
-    const rawUrl = typeof payload.material_url === "string" ? payload.material_url.trim() : undefined;
 
     if (file) {
-      if (nextType !== "PDF") {
+      if (rawType === "VIDEO_LINK" && !hasVideoUrlField) {
         safeUnlink(file.path);
         throw new ApiError(400, ErrorCode.VALIDATION_ERROR, "PDF upload requires material_type=PDF.");
       }
@@ -373,45 +501,80 @@ export const courseService = {
         safeUnlink(file.path);
         throw err;
       }
+      nextType = "PDF";
       nextFilename = file.originalname;
       nextSize = file.size;
-    } else if (nextType === "VIDEO_LINK" && rawUrl !== undefined) {
-      if (!isSafeHttpUrl(rawUrl)) {
-        throw new ApiError(400, ErrorCode.VALIDATION_ERROR, "Enter a valid http:// or https:// video link.");
+      if (hasVideoUrlField) {
+        nextVideoUrl = explicitVideoUrl || null;
+      } else if (existing.material_type === "VIDEO_LINK" && existing.material_url) {
+        nextVideoUrl = existing.material_url;
       }
-      if (isStoredPdfRef(existing.material_url)) {
-        oldRefToDelete = existing.material_url;
-      }
-      nextUrl = rawUrl;
-      nextFilename = null;
-      nextSize = null;
-    } else if (nextType === "VIDEO_LINK" && existing.material_type === "PDF") {
-      throw new ApiError(400, ErrorCode.VALIDATION_ERROR, "Enter a valid http:// or https:// video link.");
-    } else if (nextType === "PDF" && rawUrl !== undefined) {
-      // Allow updating/keeping stored PDF URL placeholder or external PDF http(s) URL
-      const localExpectedUrl = `/api/courses/${courseId}/modules/${moduleId}/material`;
-      if (isStoredPdfRef(existing.material_url) && rawUrl === localExpectedUrl) {
-        // Keeping existing uploaded stored PDF reference untouched
-      } else if (isSafeHttpUrl(rawUrl)) {
+    } else if (hasVideoUrlField || removePdf) {
+      const effectiveVideo = hasVideoUrlField
+        ? (explicitVideoUrl || null)
+        : existing.material_type === "VIDEO_LINK"
+          ? existing.material_url
+          : nextVideoUrl;
+      const keepingPdf = existing.material_type === "PDF" && !removePdf;
+      if (keepingPdf) {
+        nextType = "PDF";
+        nextVideoUrl = effectiveVideo;
+      } else if (effectiveVideo) {
         if (isStoredPdfRef(existing.material_url)) {
           oldRefToDelete = existing.material_url;
         }
-        nextUrl = rawUrl;
+        nextType = "VIDEO_LINK";
+        nextUrl = effectiveVideo;
+        nextVideoUrl = null;
         nextFilename = null;
         nextSize = null;
       } else {
         throw new ApiError(
           400,
           ErrorCode.VALIDATION_ERROR,
-          "Upload a PDF file or provide a valid http:// or https:// PDF URL.",
+          "Keep at least one material (a PDF file or a valid video link).",
         );
       }
-    } else if (nextType === "PDF" && existing.material_type !== "PDF") {
-      throw new ApiError(
-        400,
-        ErrorCode.VALIDATION_ERROR,
-        "Upload a PDF file or provide a valid http:// or https:// PDF URL when switching to PDF.",
-      );
+    } else {
+      nextType = (rawType ?? existing.material_type) as "PDF" | "VIDEO_LINK";
+      if (nextType === "VIDEO_LINK" && rawUrl !== undefined) {
+        if (!isSafeHttpUrl(rawUrl)) {
+          throw new ApiError(400, ErrorCode.VALIDATION_ERROR, "Enter a valid http:// or https:// video link.");
+        }
+        if (isStoredPdfRef(existing.material_url)) {
+          oldRefToDelete = existing.material_url;
+        }
+        nextUrl = rawUrl;
+        nextVideoUrl = null;
+        nextFilename = null;
+        nextSize = null;
+      } else if (nextType === "VIDEO_LINK" && existing.material_type === "PDF") {
+        throw new ApiError(400, ErrorCode.VALIDATION_ERROR, "Enter a valid http:// or https:// video link.");
+      } else if (nextType === "PDF" && rawUrl !== undefined) {
+        const localExpectedUrl = `/api/courses/${courseId}/modules/${moduleId}/material`;
+        if (isStoredPdfRef(existing.material_url) && rawUrl === localExpectedUrl) {
+          // Keeping existing uploaded stored PDF reference untouched
+        } else if (isSafeHttpUrl(rawUrl)) {
+          if (isStoredPdfRef(existing.material_url)) {
+            oldRefToDelete = existing.material_url;
+          }
+          nextUrl = rawUrl;
+          nextFilename = null;
+          nextSize = null;
+        } else {
+          throw new ApiError(
+            400,
+            ErrorCode.VALIDATION_ERROR,
+            "Upload a PDF file or provide a valid http:// or https:// PDF URL.",
+          );
+        }
+      } else if (nextType === "PDF" && existing.material_type !== "PDF") {
+        throw new ApiError(
+          400,
+          ErrorCode.VALIDATION_ERROR,
+          "Upload a PDF file or provide a valid http:// or https:// PDF URL when switching to PDF.",
+        );
+      }
     }
 
     let updated: CourseModuleRow;
@@ -422,12 +585,13 @@ export const courseService = {
            SET title = $1,
                material_type = $2,
                material_url = $3,
-               original_filename = $4,
-               file_size_bytes = $5,
+               video_url = $4,
+               original_filename = $5,
+               file_size_bytes = $6,
                updated_at = NOW()
-           WHERE id = $6 AND course_id = $7
+           WHERE id = $7 AND course_id = $8
            RETURNING *`,
-          [nextTitle, nextType, nextUrl, nextFilename, nextSize, moduleId, courseId],
+          [nextTitle, nextType, nextUrl, nextVideoUrl, nextFilename, nextSize, moduleId, courseId],
         );
         if (desiredOrder !== undefined) {
           await moveModuleToPosition(client, courseId, moduleId, desiredOrder);

@@ -43,6 +43,7 @@ export interface AttendanceSession {
   id: EntityId;
   batch_id: EntityId;
   date: string;
+  time?: string | null;
   topic: string;
 }
 
@@ -86,6 +87,7 @@ export interface BatchAttendanceSummary {
 
 export interface MyAttendanceSession {
   date: string;
+  time?: string | null;
   topic: string;
   status: AttendanceStatus | null;
 }

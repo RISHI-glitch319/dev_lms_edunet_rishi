@@ -2,9 +2,10 @@ import fs from "node:fs";
 import { parse } from "csv-parse";
 import { z } from "zod";
 import { getDb, withTransaction } from "../db/pool.js";
+import { addDuplicateOptionIssues, findDuplicateMcqOptions } from "../middleware/validate.js";
 import { ApiError, ErrorCode } from "../types/api.js";
 
-export const questionInputSchema = z.object({
+const questionBaseSchema = z.object({
   module_id: z.coerce.number().int().positive().nullable().optional().default(null),
   question_text: z.string().trim().min(1, "Question text is required").max(2000),
   option_a: z.string().trim().min(1, "Option A is required").max(500),
@@ -14,9 +15,16 @@ export const questionInputSchema = z.object({
   correct_option: z.enum(["A", "B", "C", "D"]),
 });
 
-export const updateQuestionSchema = questionInputSchema.partial().extend({
-  is_retired: z.boolean().optional(),
-});
+export const questionInputSchema = questionBaseSchema.superRefine((v, ctx) =>
+  addDuplicateOptionIssues(v, ctx),
+);
+
+export const updateQuestionSchema = questionBaseSchema
+  .partial()
+  .extend({
+    is_retired: z.boolean().optional(),
+  })
+  .superRefine((v, ctx) => addDuplicateOptionIssues(v, ctx));
 
 export const testInputSchema = z.object({
   title: z.string().trim().min(1, "Test title is required").max(200),
@@ -193,6 +201,21 @@ export const assessmentService = {
       await ensureModulesBelongToCourse(courseId, [nextModuleId]);
     }
 
+    const nextOptions = {
+      option_a: input.option_a ?? existing.option_a,
+      option_b: input.option_b ?? existing.option_b,
+      option_c: input.option_c ?? existing.option_c,
+      option_d: input.option_d ?? existing.option_d,
+    };
+    const dups = findDuplicateMcqOptions(nextOptions);
+    if (dups.length > 0) {
+      const fields: Record<string, string[]> = {};
+      for (const d of dups) {
+        fields[d.key] = [`Duplicate of Option ${d.duplicateOf}. All options must be different.`];
+      }
+      throw new ApiError(400, ErrorCode.VALIDATION_ERROR, "Options must all be different.", { fields });
+    }
+
     const updated = await db.query<QuestionRow>(
       `UPDATE question_bank
        SET module_id = $1,
@@ -209,10 +232,10 @@ export const assessmentService = {
       [
         nextModuleId,
         input.question_text ?? existing.question_text,
-        input.option_a ?? existing.option_a,
-        input.option_b ?? existing.option_b,
-        input.option_c ?? existing.option_c,
-        input.option_d ?? existing.option_d,
+        nextOptions.option_a,
+        nextOptions.option_b,
+        nextOptions.option_c,
+        nextOptions.option_d,
         input.correct_option ?? existing.correct_option,
         input.is_retired ?? existing.is_retired,
         questionId,

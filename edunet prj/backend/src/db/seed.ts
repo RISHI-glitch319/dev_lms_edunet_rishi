@@ -296,9 +296,10 @@ export const seedDatabase = async (db: Database = getDb()): Promise<void> => {
   const existingCourses = await db.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM courses");
   if ((existingCourses.rows[0]?.count ?? 0) === 0) {
     const s4fCourse = await db.query<{ id: number }>(
-      `INSERT INTO courses (title, description, is_published)
-       VALUES ($1, $2, TRUE) RETURNING id`,
+      `INSERT INTO courses (course_code, title, description, is_published)
+       VALUES ($1, $2, $3, TRUE) RETURNING id`,
       [
+        "S4F-101",
         "Skills4Future Foundation Course",
         "Core green technology, Python programming, data visualisation, ML for environmental monitoring, and AI ethics.",
       ],
@@ -320,9 +321,9 @@ export const seedDatabase = async (db: Database = getDb()): Promise<void> => {
     }
 
     const aiEthics = await db.query<{ id: number }>(
-      `INSERT INTO courses (title, description, is_published)
-       VALUES ($1, $2, FALSE) RETURNING id`,
-      ["AI Ethics Primer", "Practical case studies on responsible AI and bias mitigation."],
+      `INSERT INTO courses (course_code, title, description, is_published)
+       VALUES ($1, $2, $3, FALSE) RETURNING id`,
+      ["AI-101", "AI Ethics Primer", "Practical case studies on responsible AI and bias mitigation."],
     );
     const aiEthicsId = aiEthics.rows[0].id;
     await db.query(

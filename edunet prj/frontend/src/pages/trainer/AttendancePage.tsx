@@ -10,7 +10,7 @@ import type { ApiError } from "@/api/client";
 import { ErrorCode } from "@/api/errorCodes";
 import type { EntityId } from "@/types/admin";
 import type { AttendanceSession, AttendanceStatus } from "@/types/learning";
-import { formatDate } from "@/lib/catalog";
+import { formatDate, formatTime } from "@/lib/catalog";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -32,11 +32,23 @@ function today() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-const sessionSchema = z.object({
-  date: z.string().min(1, "Pick a date").refine((d) => d <= today(), "The date can't be in the future"),
-  topic: z.string().trim().min(1, "Enter the topic").max(200, "Keep it under 200 characters"),
-});
-type SessionValues = z.infer<typeof sessionSchema>;
+const buildSessionSchema = (batchStartDate?: string) =>
+  z.object({
+    date: z
+      .string()
+      .min(1, "Pick a date")
+      .refine((d) => d <= today(), "The date can't be in the future")
+      .refine(
+        (d) => !batchStartDate || d >= batchStartDate,
+        batchStartDate ? `The date can't be before the batch start date (${formatDate(batchStartDate)})` : "Pick a valid date",
+      ),
+    time: z
+      .string()
+      .trim()
+      .refine((t) => t === "" || /^([01]\d|2[0-3]):[0-5]\d$/.test(t), "Enter a valid time"),
+    topic: z.string().trim().min(1, "Enter the topic").max(200, "Keep it under 200 characters"),
+  });
+type SessionValues = z.infer<ReturnType<typeof buildSessionSchema>>;
 
 type Draft = Record<string, AttendanceStatus | null>;
 const sameDraft = (a: Draft, b: Draft) => {
@@ -64,7 +76,11 @@ export function AttendancePage() {
     if (access) return access;
   }
 
-  const sorted = [...(sessions.data ?? [])].sort((a, b) => b.date.localeCompare(a.date));
+  const sorted = [...(sessions.data ?? [])].sort((a, b) => {
+    const byDate = b.date.localeCompare(a.date);
+    if (byDate !== 0) return byDate;
+    return (b.time ?? "").localeCompare(a.time ?? "");
+  });
 
   return (
     <div>
@@ -81,7 +97,7 @@ export function AttendancePage() {
 
       <div className="grid gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
         <div className="space-y-4">
-          <NewSessionForm batchId={id} disabled={closed} sessions={sorted} onOpen={openSession} />
+          <NewSessionForm batchId={id} batchStartDate={batch?.start_date} disabled={closed} sessions={sorted} onOpen={openSession} />
           <Card>
             <h2 className="border-b px-4 py-3 text-sm font-semibold">Sessions</h2>
             {sessions.isLoading ? (
@@ -102,7 +118,10 @@ export function AttendancePage() {
                         aria-current={selected || undefined}
                         className={cn("w-full px-4 py-2.5 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none", selected && "bg-accent font-medium")}
                       >
-                        <div>{formatDate(s.date)}</div>
+                        <div>
+                          {formatDate(s.date)}
+                          {s.time && <span className="ml-1.5 text-xs font-normal text-muted-foreground">{formatTime(s.time)}</span>}
+                        </div>
                         <div className="truncate text-xs text-muted-foreground">{s.topic}</div>
                       </button>
                     </li>
@@ -123,14 +142,20 @@ export function AttendancePage() {
   );
 }
 
-function NewSessionForm({ batchId, disabled, sessions, onOpen }: { batchId: EntityId; disabled: boolean; sessions: AttendanceSession[]; onOpen: (id: EntityId) => void }) {
+function NewSessionForm({ batchId, batchStartDate, disabled, sessions, onOpen }: { batchId: EntityId; batchStartDate?: string; disabled: boolean; sessions: AttendanceSession[]; onOpen: (id: EntityId) => void }) {
   const create = useCreateSession(batchId);
   const [duplicate, setDuplicate] = useState<{ id?: EntityId; date: string } | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
   const inFlight = useRef(false);
+  const schema = useMemo(() => buildSessionSchema(batchStartDate), [batchStartDate]);
+  const defaultDate = useMemo(() => {
+    const t = today();
+    if (batchStartDate && t < batchStartDate) return batchStartDate;
+    return t;
+  }, [batchStartDate]);
   const { register, handleSubmit, reset, formState: { errors } } = useForm<SessionValues>({
-    resolver: zodResolver(sessionSchema),
-    defaultValues: { date: today(), topic: "" },
+    resolver: zodResolver(schema),
+    defaultValues: { date: defaultDate, time: "", topic: "" },
   });
 
   const onSubmit = async (v: SessionValues) => {
@@ -139,9 +164,13 @@ function NewSessionForm({ batchId, disabled, sessions, onOpen }: { batchId: Enti
     setDuplicate(null);
     setServerError(null);
     try {
-      const s = await create.mutateAsync({ date: v.date, topic: v.topic });
+      const s = await create.mutateAsync({
+        date: v.date,
+        time: v.time ? v.time : undefined,
+        topic: v.topic,
+      });
       toast.success(`Session for ${formatDate(s.date)} created`);
-      reset({ date: today(), topic: "" });
+      reset({ date: defaultDate, time: "", topic: "" });
       onOpen(s.id);
     } catch (e) {
       const err = e as ApiError;
@@ -176,7 +205,10 @@ function NewSessionForm({ batchId, disabled, sessions, onOpen }: { batchId: Enti
             )}
             {serverError && <Alert variant="destructive"><AlertCircle /><AlertDescription>{serverError}</AlertDescription></Alert>}
             <FormField id="session-date" label="Date" error={errors.date?.message}>
-              <Input id="session-date" type="date" max={today()} aria-invalid={!!errors.date} {...register("date")} />
+              <Input id="session-date" type="date" min={batchStartDate} max={today()} aria-invalid={!!errors.date} {...register("date")} />
+            </FormField>
+            <FormField id="session-time" label="Time (optional)" error={errors.time?.message}>
+              <Input id="session-time" type="time" aria-invalid={!!errors.time} {...register("time")} />
             </FormField>
             <FormField id="session-topic" label="Topic" error={errors.topic?.message}>
               <Input id="session-topic" maxLength={200} placeholder="e.g. Introduction to solar energy" aria-invalid={!!errors.topic} {...register("topic")} />
@@ -270,7 +302,10 @@ function SessionPanel({ batchId, sessionId, readOnly }: { batchId: EntityId; ses
     <Card className="min-w-0" data-testid="session-panel">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b p-4">
         <div className="min-w-0">
-          <h2 className="font-semibold">{formatDate(s.date)}</h2>
+          <h2 className="font-semibold">
+            {formatDate(s.date)}
+            {s.time && <span className="ml-2 text-sm font-normal text-muted-foreground">{formatTime(s.time)}</span>}
+          </h2>
           <p className="break-words text-sm text-muted-foreground">{s.topic}</p>
         </div>
         <div className="flex flex-wrap gap-1.5 text-xs" aria-live="polite" data-testid="attendance-counts">

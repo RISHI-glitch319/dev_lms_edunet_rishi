@@ -120,7 +120,7 @@ export function CourseBuilderPage() {
     <div>
       <PageHeader
         title={course.title}
-        meta={<><PublishBadge published={course.is_published} /><span className="text-sm text-muted-foreground">{modules.length} {modules.length === 1 ? "module" : "modules"}</span></>}
+        meta={<>{course.course_code && <span className="font-mono text-xs text-muted-foreground">{course.course_code}</span>}<PublishBadge published={course.is_published} /><span className="text-sm text-muted-foreground">{modules.length} {modules.length === 1 ? "module" : "modules"}</span></>}
         description={course.description || undefined}
         actions={
           <>
@@ -175,10 +175,14 @@ export function CourseBuilderPage() {
                       <div className="min-w-0 flex-1">
                         <div className="line-clamp-2 break-words text-sm font-medium" title={m.title}>{m.title}</div>
                         <div className="truncate text-xs text-muted-foreground">
-                          {m.material_type === "PDF" ? `${m.file_name ?? "PDF"}${m.file_size ? ` · ${formatBytes(m.file_size)}` : ""}` : m.material_url}
+                          {m.material_type === "PDF"
+                            ? `${m.file_name ?? "PDF"}${m.file_size ? ` · ${formatBytes(m.file_size)}` : ""}${m.video_url ? ` · ${m.video_url}` : ""}`
+                            : m.material_url}
                         </div>
                       </div>
-                      <Badge variant="muted" className="hidden sm:inline-flex">{m.material_type === "PDF" ? "PDF" : "Video"}</Badge>
+                      <Badge variant="muted" className="hidden sm:inline-flex">
+                        {m.material_type === "PDF" ? (m.video_url ? "PDF + Video" : "PDF") : "Video"}
+                      </Badge>
                       <div className="flex shrink-0 items-center">
                         {m.material_type === "PDF" && (
                           <Button variant="ghost" size="icon" className="size-8" aria-label={`Preview ${m.title}`} title="Preview PDF" onClick={() => setPreviewing(m)}>
@@ -209,7 +213,7 @@ export function CourseBuilderPage() {
         <Card className="self-start">
           <CardHeader className="pb-3">
             <CardTitle className="text-base">Add a module</CardTitle>
-            <CardDescription>Upload a PDF or link a video. New modules go to the end of the list.</CardDescription>
+            <CardDescription>Upload a PDF, link a video/resource URL, or include both in one module.</CardDescription>
           </CardHeader>
           <CardContent>
             <ModuleForm courseId={course.id} formId="add-module" />

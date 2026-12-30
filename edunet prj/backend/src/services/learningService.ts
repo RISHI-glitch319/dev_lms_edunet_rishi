@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { getDb, withTransaction } from "../db/pool.js";
-import { isoDateSchema } from "../middleware/validate.js";
+import {
+  addDuplicateOptionIssues,
+  findDuplicateMcqOptions,
+  isoDateSchema,
+} from "../middleware/validate.js";
 import { ApiError, ErrorCode } from "../types/api.js";
 import type { BatchStatus, CourseModuleRow } from "../types/domain.js";
 import { signMaterialToken } from "../utils/tokens.js";
@@ -41,6 +45,7 @@ export interface AttendanceSessionDto {
   id: number;
   batch_id: number;
   date: string;
+  time: string | null;
   topic: string;
 }
 
@@ -136,8 +141,17 @@ const computeEligibility = (
   return attendancePct >= minAttendancePct ? "MEETS_REQUIREMENT" : "BELOW_REQUIREMENT";
 };
 
+const sessionTimeSchema = z
+  .string()
+  .trim()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Enter a valid time (HH:mm)");
+
 export const createSessionSchema = z.object({
   date: isoDateSchema,
+  time: z.preprocess(
+    (v) => (v === "" || v === null ? undefined : v),
+    sessionTimeSchema.optional(),
+  ),
   topic: z.string().trim().min(1, "Enter the topic").max(200, "Keep it under 200 characters"),
 });
 
@@ -150,7 +164,7 @@ export const saveAttendanceSchema = z.object({
   ),
 });
 
-export const createTrainerQuestionSchema = z.object({
+const trainerQuestionBaseSchema = z.object({
   question_text: z.string().trim().min(1, "Enter the question").max(1000, "Keep it under 1000 characters"),
   option_a: z.string().trim().min(1, "Enter option A").max(300, "Keep it under 300 characters"),
   option_b: z.string().trim().min(1, "Enter option B").max(300, "Keep it under 300 characters"),
@@ -158,6 +172,14 @@ export const createTrainerQuestionSchema = z.object({
   option_d: z.string().trim().min(1, "Enter option D").max(300, "Keep it under 300 characters"),
   correct_option: z.enum(["A", "B", "C", "D"]),
 });
+
+export const createTrainerQuestionSchema = trainerQuestionBaseSchema.superRefine((v, ctx) =>
+  addDuplicateOptionIssues(v, ctx),
+);
+
+export const updateTrainerQuestionSchema = trainerQuestionBaseSchema
+  .partial()
+  .superRefine((v, ctx) => addDuplicateOptionIssues(v, ctx));
 
 interface BatchAccessRow {
   id: number;
@@ -290,9 +312,10 @@ async function getSessionWithBatch(
     id: number;
     batch_id: number;
     session_date: unknown;
+    session_time: string | null;
     topic: string;
   }>(
-    `SELECT id, batch_id, TO_CHAR(session_date, 'YYYY-MM-DD') AS session_date, topic
+    `SELECT id, batch_id, TO_CHAR(session_date, 'YYYY-MM-DD') AS session_date, session_time, topic
      FROM attendance_sessions WHERE id = $1`,
     [sessionId],
   );
@@ -306,6 +329,7 @@ async function getSessionWithBatch(
       id: row.id,
       batch_id: row.batch_id,
       date: toIsoDate(row.session_date),
+      time: row.session_time ?? null,
       topic: row.topic,
     },
     batch,
@@ -422,18 +446,20 @@ export const learningService = {
       id: number;
       batch_id: number;
       session_date: unknown;
+      session_time: string | null;
       topic: string;
     }>(
-      `SELECT id, batch_id, TO_CHAR(session_date, 'YYYY-MM-DD') AS session_date, topic
+      `SELECT id, batch_id, TO_CHAR(session_date, 'YYYY-MM-DD') AS session_date, session_time, topic
        FROM attendance_sessions
        WHERE batch_id = $1
-       ORDER BY session_date DESC, id DESC`,
+       ORDER BY session_date DESC, session_time DESC NULLS LAST, id DESC`,
       [batchId],
     );
     return res.rows.map((r) => ({
       id: r.id,
       batch_id: r.batch_id,
       date: toIsoDate(r.session_date),
+      time: r.session_time ?? null,
       topic: r.topic,
     }));
   },
@@ -446,6 +472,16 @@ export const learningService = {
     const batch = await requireTrainerBatch(batchId, trainerId);
     if (batch.status !== "ACTIVE") {
       throw new ApiError(409, ErrorCode.BATCH_CLOSED, "This batch is closed and sessions cannot be added.");
+    }
+
+    const batchStartDate = toIsoDate(batch.start_date);
+    if (input.date < batchStartDate) {
+      throw new ApiError(
+        400,
+        ErrorCode.VALIDATION_ERROR,
+        `The session date cannot be before the batch start date (${batchStartDate}).`,
+        { fields: { date: [`The date can't be before the batch start date (${batchStartDate})`] } },
+      );
     }
 
     if (input.date > todayLocalIso()) {
@@ -473,18 +509,20 @@ export const learningService = {
         id: number;
         batch_id: number;
         session_date: unknown;
+        session_time: string | null;
         topic: string;
       }>(
-        `INSERT INTO attendance_sessions (batch_id, session_date, topic, created_by)
-         VALUES ($1, $2::date, $3, $4)
-         RETURNING id, batch_id, TO_CHAR(session_date, 'YYYY-MM-DD') AS session_date, topic`,
-        [batchId, input.date, input.topic, trainerId],
+        `INSERT INTO attendance_sessions (batch_id, session_date, session_time, topic, created_by)
+         VALUES ($1, $2::date, $3, $4, $5)
+         RETURNING id, batch_id, TO_CHAR(session_date, 'YYYY-MM-DD') AS session_date, session_time, topic`,
+        [batchId, input.date, input.time ?? null, input.topic, trainerId],
       );
       const row = inserted.rows[0];
       return {
         id: row.id,
         batch_id: row.batch_id,
         date: toIsoDate(row.session_date),
+        time: row.session_time ?? null,
         topic: row.topic,
       };
     } catch (err) {
@@ -667,6 +705,171 @@ export const learningService = {
       ],
     );
     return res.rows[0];
+  },
+
+  async updateBatchQuestion(
+    batchId: number,
+    questionId: number,
+    trainerId: number,
+    input: z.infer<typeof updateTrainerQuestionSchema>,
+  ): Promise<TrainerQuestionDto> {
+    const batch = await requireTrainerBatch(batchId, trainerId);
+    if (batch.status !== "ACTIVE") {
+      throw new ApiError(409, ErrorCode.BATCH_CLOSED, "This batch is closed and questions cannot be edited.");
+    }
+
+    const db = getDb();
+    const existingRes = await db.query<TrainerQuestionDto & { batch_id: number | null }>(
+      `SELECT id, batch_id, course_id, question_text, option_a, option_b, option_c, option_d, correct_option, created_at
+       FROM question_bank
+       WHERE id = $1 AND is_retired = FALSE AND (batch_id = $2 OR (batch_id IS NULL AND course_id = $3))`,
+      [questionId, batchId, batch.course_id],
+    );
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      throw new ApiError(404, ErrorCode.NOT_FOUND, "Question not found.");
+    }
+
+    const mergedOptions = {
+      option_a: input.option_a ?? existing.option_a,
+      option_b: input.option_b ?? existing.option_b,
+      option_c: input.option_c ?? existing.option_c,
+      option_d: input.option_d ?? existing.option_d,
+    };
+    const dups = findDuplicateMcqOptions(mergedOptions);
+    if (dups.length > 0) {
+      const fields: Record<string, string[]> = {};
+      for (const d of dups) {
+        fields[d.key] = [`Duplicate of Option ${d.duplicateOf}. All options must be different.`];
+      }
+      throw new ApiError(400, ErrorCode.VALIDATION_ERROR, "Options must all be different.", { fields });
+    }
+
+    const updated = await db.query<TrainerQuestionDto & { batch_id: number | null }>(
+      `UPDATE question_bank
+       SET question_text = $1,
+           option_a = $2,
+           option_b = $3,
+           option_c = $4,
+           option_d = $5,
+           correct_option = $6,
+           updated_at = NOW()
+       WHERE id = $7
+       RETURNING id, batch_id, course_id, question_text, option_a, option_b, option_c, option_d, correct_option, created_at`,
+      [
+        input.question_text ?? existing.question_text,
+        mergedOptions.option_a,
+        mergedOptions.option_b,
+        mergedOptions.option_c,
+        mergedOptions.option_d,
+        input.correct_option ?? existing.correct_option,
+        questionId,
+      ],
+    );
+    const row = updated.rows[0];
+    return { ...row, batch_id: row.batch_id ?? batchId };
+  },
+
+  async deleteBatchQuestion(
+    batchId: number,
+    questionId: number,
+    trainerId: number,
+  ): Promise<{ id: number; deleted: true }> {
+    const batch = await requireTrainerBatch(batchId, trainerId);
+    if (batch.status !== "ACTIVE") {
+      throw new ApiError(409, ErrorCode.BATCH_CLOSED, "This batch is closed and questions cannot be deleted.");
+    }
+
+    return withTransaction(async (client) => {
+      const existingRes = await client.query<{
+        id: number;
+        batch_id: number | null;
+        course_id: number;
+        module_id: number | null;
+      }>(
+        `SELECT id, batch_id, course_id, module_id
+         FROM question_bank
+         WHERE id = $1 AND (batch_id = $2 OR (batch_id IS NULL AND course_id = $3))`,
+        [questionId, batchId, batch.course_id],
+      );
+      const existing = existingRes.rows[0];
+      if (!existing) {
+        throw new ApiError(404, ErrorCode.NOT_FOUND, "Question not found.");
+      }
+
+      const publishedTestRes = await client.query<{ id: number; title: string }>(
+        `SELECT id, title
+         FROM tests
+         WHERE is_published = TRUE
+           AND question_ids @> to_jsonb(ARRAY[$1::int])
+         LIMIT 1`,
+        [questionId],
+      );
+      if (publishedTestRes.rows[0]) {
+        throw new ApiError(
+          409,
+          ErrorCode.QUESTION_IN_USE,
+          `This question is already published under "${publishedTestRes.rows[0].title}" and cannot be deleted.`,
+        );
+      }
+
+      if (existing.batch_id === null) {
+        const scheduledCourseTest = await client.query<{ id: number; title: string }>(
+          `SELECT t.id, t.title
+           FROM test_schedules ts
+           JOIN tests t ON t.id = ts.test_id
+           WHERE t.course_id = $1
+             AND t.batch_id IS NULL
+             AND (
+               jsonb_array_length(t.module_ids) = 0
+               OR ($2::int IS NOT NULL AND t.module_ids @> to_jsonb(ARRAY[$2::int]))
+             )
+           LIMIT 1`,
+          [existing.course_id, existing.module_id],
+        );
+        if (scheduledCourseTest.rows[0]) {
+          throw new ApiError(
+            409,
+            ErrorCode.QUESTION_IN_USE,
+            `This question is already published under "${scheduledCourseTest.rows[0].title}" and cannot be deleted.`,
+          );
+        }
+      }
+
+      const attemptRes = await client.query<{ id: number }>(
+        `SELECT id FROM test_attempts
+         WHERE question_ids @> to_jsonb(ARRAY[$1::int])
+         LIMIT 1`,
+        [questionId],
+      );
+      if (attemptRes.rows[0]) {
+        throw new ApiError(
+          409,
+          ErrorCode.QUESTION_IN_USE,
+          "This question is already used in a student test attempt and cannot be deleted.",
+        );
+      }
+
+      // Clean up references from unpublished draft tests if any
+      const draftTestsRes = await client.query<{ id: number; question_ids: unknown }>(
+        `SELECT id, question_ids FROM tests
+         WHERE is_published = FALSE
+           AND question_ids @> to_jsonb(ARRAY[$1::int])`,
+        [questionId],
+      );
+      for (const dt of draftTestsRes.rows) {
+        const currentIds = Array.isArray(dt.question_ids)
+          ? (dt.question_ids as unknown[]).map(Number).filter((n) => Number.isInteger(n) && n !== questionId)
+          : [];
+        await client.query(
+          `UPDATE tests SET question_ids = $1::jsonb, updated_at = NOW() WHERE id = $2`,
+          [JSON.stringify(currentIds), dt.id],
+        );
+      }
+
+      await client.query(`DELETE FROM question_bank WHERE id = $1`, [questionId]);
+      return { id: questionId, deleted: true };
+    });
   },
 
   // ---------------- Student ----------------
@@ -960,12 +1163,26 @@ export const learningService = {
       const materialUrl = isStoredPdf
         ? `${originBaseUrl}/api/courses/${m.course_id}/modules/${m.id}/material?token=${encodeURIComponent(materialToken)}`
         : m.material_url;
+      const videoUrl = m.video_url?.trim() || null;
+      const materials: Array<{ type: "PDF" | "VIDEO_LINK"; url: string; title: string }> = [];
+      if (m.material_type === "PDF" && materialUrl) {
+        materials.push({ type: "PDF", url: materialUrl, title: m.original_filename ?? m.title });
+        if (videoUrl) {
+          materials.push({ type: "VIDEO_LINK", url: videoUrl, title: m.title });
+        }
+      } else if (m.material_type === "VIDEO_LINK" && materialUrl) {
+        materials.push({ type: "VIDEO_LINK", url: materialUrl, title: m.title });
+      } else if (videoUrl) {
+        materials.push({ type: "VIDEO_LINK", url: videoUrl, title: m.title });
+      }
       return {
         id: m.id,
         title: m.title,
         sequence_order: m.sequence_order,
         material_type: m.material_type,
         material_url: materialUrl,
+        video_url: videoUrl,
+        materials,
         original_filename: m.original_filename,
         completed: completedSet.has(m.id),
       };
@@ -1052,18 +1269,20 @@ export const learningService = {
     const res = await getDb().query<{
       id: number;
       session_date: unknown;
+      session_time: string | null;
       topic: string;
       present: boolean | null;
     }>(
       `SELECT
          s.id,
          TO_CHAR(s.session_date, 'YYYY-MM-DD') AS session_date,
+         s.session_time,
          s.topic,
          ar.present
        FROM attendance_sessions s
        LEFT JOIN attendance_records ar ON ar.session_id = s.id AND ar.student_id = $2
        WHERE s.batch_id = $1
-       ORDER BY s.session_date DESC, s.id DESC`,
+       ORDER BY s.session_date DESC, s.session_time DESC NULLS LAST, s.id DESC`,
       [batchId, studentId],
     );
 
@@ -1081,6 +1300,7 @@ export const learningService = {
       return {
         id: r.id,
         date: toIsoDate(r.session_date),
+        time: r.session_time ?? null,
         topic: r.topic,
         status,
       };

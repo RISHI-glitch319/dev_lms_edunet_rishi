@@ -8,6 +8,7 @@ import {
   createTrainerQuestionSchema,
   learningService,
   saveAttendanceSchema,
+  updateTrainerQuestionSchema,
 } from "../services/learningService.js";
 import { sendSuccess } from "../types/api.js";
 
@@ -104,6 +105,41 @@ learningRouter.post(
     const body = createTrainerQuestionSchema.parse(req.body);
     const question = await learningService.createBatchQuestion(batchId, req.user!.id, body);
     return sendSuccess(res, question, 201);
+  }),
+);
+
+learningRouter.put(
+  "/batches/:id/questions/:questionId",
+  requireRole("TRAINER"),
+  asyncHandler(async (req, res) => {
+    const batchId = parseIdParam(req.params.id, "batch ID");
+    const questionId = parseIdParam(req.params.questionId, "question ID");
+    const body = createTrainerQuestionSchema.parse(req.body);
+    const question = await learningService.updateBatchQuestion(batchId, questionId, req.user!.id, body);
+    return sendSuccess(res, question);
+  }),
+);
+
+learningRouter.patch(
+  "/batches/:id/questions/:questionId",
+  requireRole("TRAINER"),
+  asyncHandler(async (req, res) => {
+    const batchId = parseIdParam(req.params.id, "batch ID");
+    const questionId = parseIdParam(req.params.questionId, "question ID");
+    const body = updateTrainerQuestionSchema.parse(req.body);
+    const question = await learningService.updateBatchQuestion(batchId, questionId, req.user!.id, body);
+    return sendSuccess(res, question);
+  }),
+);
+
+learningRouter.delete(
+  "/batches/:id/questions/:questionId",
+  requireRole("TRAINER"),
+  asyncHandler(async (req, res) => {
+    const batchId = parseIdParam(req.params.id, "batch ID");
+    const questionId = parseIdParam(req.params.questionId, "question ID");
+    const result = await learningService.deleteBatchQuestion(batchId, questionId, req.user!.id);
+    return sendSuccess(res, result);
   }),
 );
 

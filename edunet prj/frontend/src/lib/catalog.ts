@@ -31,3 +31,16 @@ export function formatDate(iso: string | null | undefined): string {
   const d = new Date(iso.length === 10 ? `${iso}T00:00:00Z` : iso);
   return Number.isNaN(d.getTime()) ? iso : dateFmt.format(d);
 }
+
+/** "14:30" → "2:30 PM". Returns "—" when empty. */
+export function formatTime(hhmm: string | null | undefined): string {
+  if (!hhmm) return "—";
+  const match = /^(\d{2}):(\d{2})$/.exec(hhmm.trim());
+  if (!match) return hhmm;
+  const h = Number(match[1]);
+  const m = match[2];
+  if (h < 0 || h > 23) return hhmm;
+  const period = h >= 12 ? "PM" : "AM";
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${m} ${period}`;
+}

@@ -77,12 +77,19 @@ export interface InstitutionRow {
 
 export interface CourseRow {
   id: number;
+  course_code?: string;
   title: string;
   description: string;
   is_published: boolean;
   created_at: string;
   updated_at: string;
   module_count?: number;
+}
+
+export interface ModuleMaterialItem {
+  type: MaterialType;
+  url: string;
+  title: string;
 }
 
 export interface CourseModuleRow {
@@ -92,6 +99,8 @@ export interface CourseModuleRow {
   sequence_order: number;
   material_type: MaterialType;
   material_url: string;
+  video_url?: string | null;
+  materials?: ModuleMaterialItem[];
   original_filename: string | null;
   file_size_bytes: number | null;
   created_at: string;

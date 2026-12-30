@@ -59,12 +59,13 @@ export type MaterialType = "PDF" | "VIDEO_LINK";
 
 export interface Course {
   id: EntityId;
+  course_code?: string;
   title: string;
   description: string;
   is_published: boolean;
   module_count: number;
 }
-export type CourseInput = Pick<Course, "title" | "description">;
+export type CourseInput = Pick<Course, "title" | "description"> & { course_code?: string };
 
 export interface CourseModule {
   id: EntityId;
@@ -72,6 +73,7 @@ export interface CourseModule {
   sequence_order: number;
   material_type: MaterialType;
   material_url: string;
+  video_url?: string | null;
   file_name?: string;
   file_size?: number;
 }
@@ -80,12 +82,14 @@ export interface CourseDetail extends Course {
   modules: CourseModule[];
 }
 
-/** Sent as multipart: `file` for PDF modules, `material_url` for video links. On edit, `file` only when replacing. */
+/** Sent as multipart: supports PDF file, video link, or both in one module. */
 export interface ModuleInput {
   title: string;
   material_type: MaterialType;
   file?: File;
   material_url?: string;
+  video_url?: string;
+  remove_pdf?: boolean;
 }
 
 export type BatchStatus = "ACTIVE" | "CLOSED";

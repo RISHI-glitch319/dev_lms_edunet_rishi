@@ -45,6 +45,7 @@ export function CourseListPage() {
           <Table>
             <TableHeader>
               <TableRow>
+                <TableHead>Code</TableHead>
                 <TableHead>Course</TableHead>
                 <TableHead className="text-right">Modules</TableHead>
                 <TableHead>Status</TableHead>
@@ -54,6 +55,9 @@ export function CourseListPage() {
             <TableBody>
               {courses.map((c) => (
                 <TableRow key={c.id}>
+                  <TableCell className="whitespace-nowrap">
+                    <span className="font-mono text-xs text-muted-foreground">{c.course_code || `CRS-${String(c.id).padStart(3, "0")}`}</span>
+                  </TableCell>
                   <TableCell className="min-w-56">
                     <Link to={`/admin/courses/${c.id}`} className="font-medium hover:underline">{c.title}</Link>
                     {c.description && <p className="line-clamp-2 text-xs text-muted-foreground">{c.description}</p>}

@@ -13,6 +13,7 @@ import type { Role } from "@/types/auth";
 import type { EntityId } from "@/types/admin";
 import type { Gender, User, UserInput } from "@/types/users";
 import { BRANCHES, YEARS } from "@/lib/catalog";
+import { strictEmailSchema } from "@/lib/validation";
 import { FormDialog } from "@/components/admin/FormDialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { FormField } from "@/components/ui/form-field";
@@ -27,7 +28,7 @@ const ROLE_VALUES: string[] = ROLES.map((r) => r.value);
 const schema = z
   .object({
     full_name: z.string().trim().min(1, "Enter the full name").max(150, "Keep it under 150 characters"),
-    email: z.string().trim().min(1, "Enter an email").max(254, "That email is too long").email("Enter a valid email"),
+    email: strictEmailSchema("Enter a valid email"),
     phone: z.string().trim().regex(/^[6-9]\d{9}$/, "Enter a 10-digit mobile number starting with 6–9"),
     role: z.string().refine((r) => ROLE_VALUES.includes(r), "Pick a role"),
     year: z.string(),

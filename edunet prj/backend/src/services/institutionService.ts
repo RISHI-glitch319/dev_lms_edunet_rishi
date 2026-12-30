@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getDb, withTransaction } from "../db/pool.js";
-import { phone10Schema } from "../middleware/validate.js";
+import { phone10Schema, strictEmailSchema } from "../middleware/validate.js";
 import { ApiError, ErrorCode } from "../types/api.js";
 import type { AuthUser, InstitutionRow } from "../types/domain.js";
 import { actorFromUser, recordAuditLog } from "./auditLogService.js";
@@ -23,7 +23,7 @@ export const createInstitutionSchema = z.object({
   district: z.string().trim().max(100).default(""),
   contact_person: z.string().trim().max(160).default(""),
   contact_phone: phone10Schema,
-  contact_email: z.string().trim().email("Enter a valid contact email"),
+  contact_email: strictEmailSchema("Enter a valid contact email"),
 });
 
 export const updateInstitutionSchema = createInstitutionSchema.partial();
