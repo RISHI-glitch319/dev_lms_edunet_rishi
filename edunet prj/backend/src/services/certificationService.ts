@@ -519,10 +519,9 @@ async function buildCertificatePdfBuffer(data: CertificateTemplateData): Promise
     doc
       .fontSize(10)
       .fillColor("#475569")
-      .text(`Issued Date: ${data.issued_at.toISOString().slice(0, 10)}`, 60, bottomY + 15)
-      .text(`Certificate UID: ${data.certificate_uid}`, 60, bottomY + 32)
-      .text(`Template: ${templateId}`, 60, bottomY + 49)
-      .text(`Verify at: ${verifyUrl}`, 60, bottomY + 66);
+      .text(`Issued Date: ${data.issued_at.toISOString().slice(0, 10)}`, 60, bottomY + 20)
+      .text(`Certificate UID: ${data.certificate_uid}`, 60, bottomY + 38)
+      .text(`Template: ${templateId}`, 60, bottomY + 56);
 
     doc.end();
   });
