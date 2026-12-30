@@ -766,6 +766,97 @@ describe("User Directory v2, CSV Import v2, and Epic 3 Trainer/Student APIs", ()
       await db.query(`DELETE FROM users WHERE id IN ($1, $2)`, [inviteUserId, stuHistId]);
     });
 
+    it("supports batch enrollment/assignment on create & edit, activate/deactivate, and deleting inactive users", async () => {
+      const origBatch = await db.query<{ trainer_id: number; batch_code: string }>(
+        `SELECT trainer_id, batch_code FROM batches WHERE id = $1`,
+        [batchId],
+      );
+      const origTrainerId = origBatch.rows[0].trainer_id;
+      const origBatchCode = origBatch.rows[0].batch_code;
+
+      const createStuRes = await request(app)
+        .post("/api/users")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({
+          full_name: "Batch Stu",
+          email: "batch.stu@edunet.org",
+          phone: "9844440091",
+          role: "STUDENT",
+          year: 3,
+          branch: "Computer Science",
+          gender: "MALE",
+          batch_ids: [batchId],
+        });
+      expect(createStuRes.status).toBe(201);
+      const stuId = createStuRes.body.data.id as number;
+      expect(createStuRes.body.data.batch_ids).toEqual([batchId]);
+      expect(createStuRes.body.data.batch_summary).toBe(origBatchCode);
+
+      const moveStuRes = await request(app)
+        .put(`/api/users/${stuId}`)
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({
+          full_name: "Batch Stu Updated",
+          batch_ids: [closedBatchId],
+        });
+      expect(moveStuRes.status).toBe(200);
+      expect(moveStuRes.body.data.batch_ids).toEqual([closedBatchId]);
+
+      // Delete blocked while active
+      const delActiveRes = await request(app)
+        .delete(`/api/users/${stuId}`)
+        .set("Authorization", `Bearer ${adminToken}`);
+      expect(delActiveRes.status).toBe(409);
+      expect(delActiveRes.body.error_code).toBe("USER_ACTIVE");
+
+      // Deactivate -> Activate -> Deactivate -> Delete succeeds
+      expect(
+        (await request(app).patch(`/api/users/${stuId}/deactivate`).set("Authorization", `Bearer ${adminToken}`))
+          .body.data.is_active,
+      ).toBe(false);
+      const reactRes = await request(app)
+        .patch(`/api/users/${stuId}/activate`)
+        .set("Authorization", `Bearer ${adminToken}`);
+      expect(reactRes.status).toBe(200);
+      expect(reactRes.body.data.is_active).toBe(true);
+      await request(app).patch(`/api/users/${stuId}/deactivate`).set("Authorization", `Bearer ${adminToken}`);
+      const delRes = await request(app)
+        .delete(`/api/users/${stuId}`)
+        .set("Authorization", `Bearer ${adminToken}`);
+      expect(delRes.status).toBe(200);
+      expect(delRes.body.data).toMatchObject({ deleted: true, id: stuId });
+
+      // Trainer optional batch assignment & delete guard
+      const createTrainerRes = await request(app)
+        .post("/api/users")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({
+          full_name: "Batch Trainer",
+          email: "batch.trainer@edunet.org",
+          phone: "9844440092",
+          role: "TRAINER",
+          batch_ids: [batchId],
+        });
+      expect(createTrainerRes.status).toBe(201);
+      const newTrainerId = createTrainerRes.body.data.id as number;
+      expect(createTrainerRes.body.data.batch_ids).toEqual([batchId]);
+      expect(createTrainerRes.body.data.batch_summary).toBe(origBatchCode);
+
+      await request(app).patch(`/api/users/${newTrainerId}/deactivate`).set("Authorization", `Bearer ${adminToken}`);
+      const delTrainerBlocked = await request(app)
+        .delete(`/api/users/${newTrainerId}`)
+        .set("Authorization", `Bearer ${adminToken}`);
+      expect(delTrainerBlocked.status).toBe(409);
+      expect(delTrainerBlocked.body.error_code).toBe("USER_IN_USE");
+
+      // Restore original trainer and delete temporary trainer
+      await db.query(`UPDATE batches SET trainer_id = $1 WHERE id = $2`, [origTrainerId, batchId]);
+      const delTrainerOk = await request(app)
+        .delete(`/api/users/${newTrainerId}`)
+        .set("Authorization", `Bearer ${adminToken}`);
+      expect(delTrainerOk.status).toBe(200);
+    });
+
     it("tracks invitation email_status (PENDING -> SENT / FAILED) accurately across queued imports, directory filters, and repeated attempts", async () => {
       const enqueueSpy = vi.spyOn(emailWorker, "enqueueTempPassword");
 

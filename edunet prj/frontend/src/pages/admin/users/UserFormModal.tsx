@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { useForm } from "react-hook-form";
+import { Controller, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { AlertCircle, Lock } from "lucide-react";
 import { toast } from "sonner";
+import { useBatches } from "@/api/admin";
 import { useSaveUser, useUser } from "@/api/users";
 import type { ApiError } from "@/api/client";
 import { ErrorCode } from "@/api/errorCodes";
@@ -16,6 +17,7 @@ import { FormDialog } from "@/components/admin/FormDialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
+import { MultiCheck } from "@/components/ui/multi-check";
 import { NativeSelect } from "@/components/ui/native-select";
 import { ErrorState, LoadingState } from "@/components/ui/states";
 import { GENDERS, InviteBadge, ROLES, UserStatusBadges } from "./UserBadges";
@@ -31,6 +33,7 @@ const schema = z
     year: z.string(),
     branch: z.string(),
     gender: z.string(),
+    batch_ids: z.array(z.string()),
   })
   .superRefine((v, ctx) => {
     if (v.role !== "STUDENT") return;
@@ -41,19 +44,27 @@ const schema = z
 type FormValues = z.infer<typeof schema>;
 type FieldName = keyof FormValues;
 
-const EMPTY: FormValues = { full_name: "", email: "", phone: "", role: "", year: "", branch: "", gender: "" };
+const EMPTY: FormValues = { full_name: "", email: "", phone: "", role: "", year: "", branch: "", gender: "", batch_ids: [] };
 const toValues = (u: User): FormValues => ({
   full_name: u.full_name, email: u.email, phone: u.phone ?? "", role: u.role,
   year: u.year ? String(u.year) : "", branch: u.branch ?? "", gender: u.gender ?? "",
+  batch_ids: Array.isArray(u.batch_ids) ? u.batch_ids.map(String) : [],
 });
 
-/** Student fields are sent only for students; for other roles they're left out. */
+/** Student fields are sent only for students; batch_ids are sent for students & trainers. */
 function toInput(v: FormValues): UserInput {
   const base: UserInput = { full_name: v.full_name, email: v.email, phone: v.phone, role: v.role as Role };
-  return v.role === "STUDENT" ? { ...base, year: Number(v.year), branch: v.branch, gender: v.gender as Gender } : base;
+  const batchIds = v.batch_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  if (v.role === "STUDENT") {
+    return { ...base, year: Number(v.year), branch: v.branch, gender: v.gender as Gender, batch_ids: batchIds };
+  }
+  if (v.role === "TRAINER") {
+    return { ...base, batch_ids: batchIds };
+  }
+  return base;
 }
 
-const FIELDS: FieldName[] = ["full_name", "email", "phone", "role", "year", "branch", "gender"];
+const FIELDS: FieldName[] = ["full_name", "email", "phone", "role", "year", "branch", "gender", "batch_ids"];
 
 /**
  * ELAM-168 (create, POST /api/users) and ELAM-169 (edit, PUT /api/users/:id, pre-filled from GET /api/users/:id).
@@ -64,11 +75,12 @@ export function UserFormModal({ open, onOpenChange, userId }: { open: boolean; o
   const editing = userId !== undefined;
   const { user: me } = useAuth();
   const existing = useUser(open && editing ? userId : undefined);
+  const batchesQuery = useBatches();
   const save = useSaveUser();
   const [serverError, setServerError] = useState<string | null>(null);
   const loadedFor = useRef<string | null>(null);
 
-  const { register, handleSubmit, reset, setError, watch, formState: { errors, isDirty } } = useForm<FormValues>({
+  const { register, control, handleSubmit, reset, setError, clearErrors, watch, formState: { errors, isDirty } } = useForm<FormValues>({
     resolver: zodResolver(schema),
     defaultValues: EMPTY,
   });
@@ -86,11 +98,22 @@ export function UserFormModal({ open, onOpenChange, userId }: { open: boolean; o
 
   const role = watch("role");
   const isMe = editing && !!me && String(me.id) === String(userId);
+  const currentBatchIds = new Set((existing.data?.batch_ids ?? []).map(String));
+  const batchOptions = (batchesQuery.data ?? [])
+    .filter((b) => b.status === "ACTIVE" || currentBatchIds.has(String(b.id)))
+    .map((b) => ({
+      value: String(b.id),
+      label: `${b.batch_code} · ${b.program_name}${b.status === "CLOSED" ? " (Closed)" : ""}`,
+    }));
 
   // A ref, not state: a double click can submit twice before React re-renders the disabled button.
   const inFlight = useRef(false);
   const onSubmit = async (v: FormValues) => {
     if (inFlight.current) return;
+    if (v.role === "STUDENT" && !editing && batchOptions.length > 0 && v.batch_ids.length === 0) {
+      setError("batch_ids", { message: "Pick at least one batch for this student." });
+      return;
+    }
     inFlight.current = true;
     setServerError(null);
     try {
@@ -185,6 +208,44 @@ export function UserFormModal({ open, onOpenChange, userId }: { open: boolean; o
                   </FormField>
                 </div>
               </fieldset>
+            )}
+
+            {(role === "STUDENT" || role === "TRAINER") && (
+              <FormField
+                id="user_batches"
+                label={role === "STUDENT" ? "Batches" : "Batches (optional)"}
+                error={errors.batch_ids?.message}
+                hint={
+                  role === "STUDENT"
+                    ? "Selected batches will enroll this student immediately."
+                    : "Optional. Selected batches will be assigned to this trainer (to move a batch away from a trainer, reassign it from Batches)."
+                }
+              >
+                {batchesQuery.isLoading ? (
+                  <p className="text-sm text-muted-foreground">Loading batches…</p>
+                ) : batchOptions.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No active batches available yet.</p>
+                ) : (
+                  <Controller
+                    control={control}
+                    name="batch_ids"
+                    render={({ field }) => (
+                      <MultiCheck
+                        id="user_batches"
+                        ariaLabel="Batches"
+                        options={batchOptions}
+                        value={field.value}
+                        onChange={(next) => {
+                          field.onChange(next);
+                          if (next.length > 0) clearErrors("batch_ids");
+                        }}
+                        invalid={!!errors.batch_ids}
+                        disabled={busy}
+                      />
+                    )}
+                  />
+                )}
+              </FormField>
             )}
 
             {editing && existing.data && (

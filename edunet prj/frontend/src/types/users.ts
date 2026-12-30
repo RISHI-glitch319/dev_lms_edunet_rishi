@@ -24,6 +24,9 @@ export interface User {
   year?: number | null;
   branch?: string | null;
   gender?: Gender | null;
+  batch_summary?: string | null;
+  batch_count?: number;
+  batch_ids?: number[];
   created_at?: string | null;
 }
 
@@ -36,6 +39,7 @@ export interface UserInput {
   year?: number;
   branch?: string;
   gender?: Gender;
+  batch_ids?: number[];
 }
 
 /** Query string of GET /api/users. Empty values are left out. `email_status=NONE` means "not sent yet" (assumed). */

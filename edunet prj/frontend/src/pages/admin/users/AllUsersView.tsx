@@ -160,6 +160,7 @@ export function AllUsersView({ actions, onView }: { actions: ReturnType<typeof u
                   <TableHead>Phone</TableHead>
                   <TableHead>Role</TableHead>
                   <TableHead>Status</TableHead>
+                  <TableHead>Batch</TableHead>
                   <TableHead>Invite</TableHead>
                   <TableHead className="sr-only">Actions</TableHead>
                 </TableRow>
@@ -172,6 +173,9 @@ export function AllUsersView({ actions, onView }: { actions: ReturnType<typeof u
                     <TableCell className="whitespace-nowrap tabular-nums">{u.phone || "—"}</TableCell>
                     <TableCell><RoleBadge role={u.role} /></TableCell>
                     <TableCell className="min-w-28"><UserStatusBadges user={u} /></TableCell>
+                    <TableCell className="min-w-28 text-sm">
+                      {u.batch_summary ? <span className="font-mono text-xs">{u.batch_summary}</span> : <span className="text-muted-foreground">—</span>}
+                    </TableCell>
                     <TableCell><InviteBadge status={u.email_status} /></TableCell>
                     <TableCell>{actions.rowActions(u, () => onView(u))}</TableCell>
                   </TableRow>

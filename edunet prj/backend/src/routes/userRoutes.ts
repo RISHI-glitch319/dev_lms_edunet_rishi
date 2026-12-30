@@ -61,11 +61,29 @@ userRouter.put("/:id", handleUpdateUser);
 userRouter.patch("/:id", handleUpdateUser);
 
 userRouter.patch(
+  "/:id/activate",
+  asyncHandler(async (req, res) => {
+    const id = parseIdParam(req.params.id, "user ID");
+    const user = await userService.activate(id);
+    return sendSuccess(res, user);
+  }),
+);
+
+userRouter.patch(
   "/:id/deactivate",
   asyncHandler(async (req, res) => {
     const id = parseIdParam(req.params.id, "user ID");
     const user = await userService.deactivate(id, req.user!.id);
     return sendSuccess(res, user);
+  }),
+);
+
+userRouter.delete(
+  "/:id",
+  asyncHandler(async (req, res) => {
+    const id = parseIdParam(req.params.id, "user ID");
+    const result = await userService.delete(id, req.user!.id);
+    return sendSuccess(res, result);
   }),
 );
 

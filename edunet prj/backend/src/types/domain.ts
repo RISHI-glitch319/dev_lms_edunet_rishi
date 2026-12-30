@@ -150,4 +150,5 @@ export interface PublicUserSummary {
   created_at: string;
   batch_summary?: string | null;
   batch_count?: number;
+  batch_ids?: number[];
 }

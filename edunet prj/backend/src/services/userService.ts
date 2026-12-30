@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { getDb } from "../db/pool.js";
+import { getDb, withTransaction, type Queryable } from "../db/pool.js";
 import { phone10Schema } from "../middleware/validate.js";
 import { ApiError, ErrorCode } from "../types/api.js";
 import type { EmailStatus, PublicUserSummary, Role, UserRow } from "../types/domain.js";
@@ -17,7 +17,81 @@ const userFieldShape = {
   year: z.coerce.number().int().min(1).max(4).optional().nullable(),
   branch: z.string().trim().max(100).optional().nullable(),
   gender: z.enum(STUDENT_GENDERS).optional().nullable(),
+  batch_id: z.coerce.number().int().positive().optional().nullable(),
+  batch_ids: z.array(z.coerce.number().int().positive()).optional(),
 };
+
+function resolveRequestedBatchIds(input: { batch_id?: number | null; batch_ids?: number[] }): {
+  provided: boolean;
+  ids: number[];
+} {
+  if (input.batch_ids !== undefined) {
+    return { provided: true, ids: Array.from(new Set(input.batch_ids)) };
+  }
+  if (input.batch_id !== undefined) {
+    return { provided: true, ids: input.batch_id ? [input.batch_id] : [] };
+  }
+  return { provided: false, ids: [] };
+}
+
+async function syncUserBatches(
+  client: Queryable,
+  userId: number,
+  role: Role,
+  batchIds: number[],
+): Promise<string[]> {
+  if (role === "SUPER_ADMIN") return [];
+
+  let batchCodes: string[] = [];
+  if (batchIds.length > 0) {
+    const batchRes = await client.query<{ id: number; batch_code: string }>(
+      `SELECT id, batch_code FROM batches WHERE id = ANY($1::int[]) ORDER BY id ASC`,
+      [batchIds],
+    );
+    if (batchRes.rows.length !== batchIds.length) {
+      throw new ApiError(404, ErrorCode.NOT_FOUND, "One or more selected batches were not found.", {
+        field: "batch_ids",
+      });
+    }
+    batchCodes = batchRes.rows.map((r) => r.batch_code);
+  }
+
+  if (role === "STUDENT") {
+    if (batchIds.length === 0) {
+      await client.query(
+        `UPDATE batch_enrollments
+         SET removed_at = NOW()
+         WHERE student_id = $1 AND removed_at IS NULL`,
+        [userId],
+      );
+    } else {
+      await client.query(
+        `UPDATE batch_enrollments
+         SET removed_at = NOW()
+         WHERE student_id = $1 AND removed_at IS NULL AND NOT (batch_id = ANY($2::int[]))`,
+        [userId, batchIds],
+      );
+      for (const batchId of batchIds) {
+        await client.query(
+          `INSERT INTO batch_enrollments (batch_id, student_id, removed_at)
+           VALUES ($1, $2, NULL)
+           ON CONFLICT (batch_id, student_id)
+           DO UPDATE SET removed_at = NULL`,
+          [batchId, userId],
+        );
+      }
+    }
+  } else if (role === "TRAINER" && batchIds.length > 0) {
+    await client.query(
+      `UPDATE batches
+       SET trainer_id = $1, updated_at = NOW()
+       WHERE id = ANY($2::int[])`,
+      [userId, batchIds],
+    );
+  }
+
+  return batchCodes;
+}
 
 function getMissingStudentFields(
   role: string,
@@ -102,6 +176,8 @@ export const updateUserSchema = z.object({
   year: userFieldShape.year,
   branch: userFieldShape.branch,
   gender: userFieldShape.gender,
+  batch_id: userFieldShape.batch_id,
+  batch_ids: userFieldShape.batch_ids,
   is_active: z.boolean().optional(),
 });
 
@@ -133,21 +209,29 @@ export const USER_DIRECTORY_SELECT = `
     END AS batch_count,
     CASE
       WHEN u.role = 'TRAINER' THEN (
-        SELECT CASE
-          WHEN COUNT(*) = 0 THEN NULL
-          WHEN COUNT(*) = 1 THEN '1 batch'
-          ELSE COUNT(*)::text || ' batches'
-        END
+        SELECT STRING_AGG(b.batch_code, ', ' ORDER BY b.created_at DESC, b.id DESC)
         FROM batches b WHERE b.trainer_id = u.id
       )
       WHEN u.role = 'STUDENT' THEN (
-        SELECT STRING_AGG(b.batch_code, ', ' ORDER BY be.enrolled_at DESC)
+        SELECT STRING_AGG(b.batch_code, ', ' ORDER BY be.enrolled_at DESC, be.id DESC)
         FROM batch_enrollments be
         JOIN batches b ON b.id = be.batch_id
         WHERE be.student_id = u.id AND be.removed_at IS NULL
       )
       ELSE NULL
-    END AS batch_summary
+    END AS batch_summary,
+    CASE
+      WHEN u.role = 'TRAINER' THEN COALESCE((
+        SELECT ARRAY_AGG(b.id ORDER BY b.created_at DESC, b.id DESC)
+        FROM batches b WHERE b.trainer_id = u.id
+      ), '{}'::int[])
+      WHEN u.role = 'STUDENT' THEN COALESCE((
+        SELECT ARRAY_AGG(be.batch_id ORDER BY be.enrolled_at DESC, be.id DESC)
+        FROM batch_enrollments be
+        WHERE be.student_id = u.id AND be.removed_at IS NULL
+      ), '{}'::int[])
+      ELSE '{}'::int[]
+    END AS batch_ids
   FROM users u
 `;
 
@@ -274,31 +358,37 @@ export const userService = {
   async create(input: z.infer<typeof createUserSchema>): Promise<PublicUserSummary> {
     assertValidStudentFields(input.role, input.year, input.branch, input.gender);
     await ensureUniqueEmailAndPhone(input.email, input.phone);
-    const db = getDb();
+    const { ids: batchIds } = resolveRequestedBatchIds(input);
 
     const tempPassword = generateTemporaryPassword();
     const passwordHash = await hashPassword(tempPassword);
     const isStudent = input.role === "STUDENT";
 
-    const res = await db.query<{ id: number; full_name: string; email: string }>(
-      `INSERT INTO users (
-         full_name, email, phone, password_hash, role,
-         year, branch, gender, is_first_login, failed_attempts, is_locked, is_active, email_status
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,0,FALSE,TRUE,'PENDING')
-       RETURNING id, full_name, email`,
-      [
-        input.full_name,
-        input.email,
-        input.phone ?? null,
-        passwordHash,
-        input.role as Role,
-        isStudent ? (input.year ?? null) : null,
-        isStudent ? (input.branch ?? null) : null,
-        isStudent ? (input.gender ?? null) : null,
-      ],
-    );
+    const { created, batchCodes } = await withTransaction(async (client) => {
+      const res = await client.query<{ id: number; full_name: string; email: string }>(
+        `INSERT INTO users (
+           full_name, email, phone, password_hash, role,
+           year, branch, gender, is_first_login, failed_attempts, is_locked, is_active, email_status
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,0,FALSE,TRUE,'PENDING')
+         RETURNING id, full_name, email`,
+        [
+          input.full_name,
+          input.email,
+          input.phone ?? null,
+          passwordHash,
+          input.role as Role,
+          isStudent ? (input.year ?? null) : null,
+          isStudent ? (input.branch ?? null) : null,
+          isStudent ? (input.gender ?? null) : null,
+        ],
+      );
 
-    const created = res.rows[0];
+      const userRow = res.rows[0];
+      const assignedCodes =
+        batchIds.length > 0 ? await syncUserBatches(client, userRow.id, input.role as Role, batchIds) : [];
+      return { created: userRow, batchCodes: assignedCodes };
+    });
+
     const attemptToken = emailWorker.beginAttempt(created.id);
     try {
       await emailWorker.sendTempPasswordNow({
@@ -307,6 +397,7 @@ export const userService = {
         fullName: created.full_name,
         temporaryPassword: tempPassword,
         isResend: false,
+        batchCode: batchCodes.length ? batchCodes.join(", ") : undefined,
         attemptToken,
       });
     } catch {
@@ -346,38 +437,60 @@ export const userService = {
 
     assertValidStudentFields(nextRole, nextYear, nextBranch, nextGender);
     await ensureUniqueEmailAndPhone(nextEmail, nextPhone, id);
-
-    const db = getDb();
+    const { provided: batchesProvided, ids: batchIds } = resolveRequestedBatchIds(input);
 
     const nextActive = input.is_active !== undefined ? input.is_active : existing.is_active;
     const revokeSessions =
       (input.is_active === false && existing.is_active) || nextRole !== existing.role;
 
-    await db.query(
+    await withTransaction(async (client) => {
+      await client.query(
+        `UPDATE users
+         SET full_name = $1,
+             email = $2,
+             phone = $3,
+             role = $4,
+             year = $5,
+             branch = $6,
+             gender = $7,
+             is_active = $8,
+             token_version = CASE WHEN $9 THEN token_version + 1 ELSE token_version END,
+             updated_at = NOW()
+         WHERE id = $10`,
+        [
+          input.full_name ?? existing.full_name,
+          nextEmail,
+          nextPhone,
+          nextRole,
+          nextYear,
+          nextBranch,
+          nextGender,
+          nextActive,
+          revokeSessions,
+          id,
+        ],
+      );
+
+      if (batchesProvided) {
+        await syncUserBatches(client, id, nextRole, batchIds);
+      }
+    });
+
+    return this.getById(id);
+  },
+
+  async activate(id: number): Promise<PublicUserSummary> {
+    const existing = await this.getById(id);
+    if (existing.is_active) {
+      throw new ApiError(409, ErrorCode.CONFLICT, "This account is already active.");
+    }
+
+    await getDb().query(
       `UPDATE users
-       SET full_name = $1,
-           email = $2,
-           phone = $3,
-           role = $4,
-           year = $5,
-           branch = $6,
-           gender = $7,
-           is_active = $8,
-           token_version = CASE WHEN $9 THEN token_version + 1 ELSE token_version END,
+       SET is_active = TRUE,
            updated_at = NOW()
-       WHERE id = $10`,
-      [
-        input.full_name ?? existing.full_name,
-        nextEmail,
-        nextPhone,
-        nextRole,
-        nextYear,
-        nextBranch,
-        nextGender,
-        nextActive,
-        revokeSessions,
-        id,
-      ],
+       WHERE id = $1`,
+      [id],
     );
 
     return this.getById(id);
@@ -407,6 +520,57 @@ export const userService = {
     );
 
     return this.getById(id);
+  },
+
+  async delete(id: number, actorId: number): Promise<{ deleted: true; id: number }> {
+    if (id === actorId) {
+      throw new ApiError(
+        403,
+        ErrorCode.CANNOT_DEACTIVATE_SELF,
+        "You cannot delete your own Super Admin account.",
+      );
+    }
+
+    const existing = await this.getById(id);
+    if (existing.is_active) {
+      throw new ApiError(
+        409,
+        ErrorCode.USER_ACTIVE,
+        "Deactivate this user before deleting.",
+      );
+    }
+
+    const db = getDb();
+    const [trainerBatches, importJobs, announcements] = await Promise.all([
+      db.query<{ count: number }>(`SELECT COUNT(*)::int AS count FROM batches WHERE trainer_id = $1`, [id]),
+      db.query<{ count: number }>(`SELECT COUNT(*)::int AS count FROM import_jobs WHERE uploaded_by = $1`, [id]),
+      db.query<{ count: number }>(`SELECT COUNT(*)::int AS count FROM announcements WHERE author_id = $1`, [id]),
+    ]);
+
+    if (Number(trainerBatches.rows[0]?.count ?? 0) > 0) {
+      throw new ApiError(
+        409,
+        ErrorCode.USER_IN_USE,
+        "Reassign this trainer's batches before deleting.",
+      );
+    }
+    if (Number(importJobs.rows[0]?.count ?? 0) > 0) {
+      throw new ApiError(
+        409,
+        ErrorCode.USER_IN_USE,
+        "This user uploaded student import jobs and cannot be deleted.",
+      );
+    }
+    if (Number(announcements.rows[0]?.count ?? 0) > 0) {
+      throw new ApiError(
+        409,
+        ErrorCode.USER_IN_USE,
+        "This user authored announcements and cannot be deleted.",
+      );
+    }
+
+    await db.query(`DELETE FROM users WHERE id = $1`, [id]);
+    return { deleted: true, id };
   },
 
   /**

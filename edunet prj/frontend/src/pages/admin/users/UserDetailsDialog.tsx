@@ -25,6 +25,9 @@ export function UserDetailsDialog({ userId, onClose, onEdit }: { userId?: Entity
         ["Role", <RoleBadge role={user.role} />],
         ["Status", <UserStatusBadges user={user} />],
         ["Invite", <InviteBadge status={user.email_status} />],
+        ...(user.role === "STUDENT" || user.role === "TRAINER"
+          ? ([["Batches", user.batch_summary ? <span className="font-mono text-xs">{user.batch_summary}</span> : "—"]] as [string, ReactNode][])
+          : []),
         ...(user.role === "STUDENT"
           ? ([["Year", user.year ? `Year ${user.year}` : "—"], ["Branch", user.branch || "—"], ["Gender", genderLabel(user.gender)]] as [string, ReactNode][])
           : []),

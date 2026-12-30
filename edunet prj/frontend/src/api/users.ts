@@ -67,10 +67,14 @@ function useUserMutation<V>(fn: (v: V) => Promise<unknown>, affected: (v: V) => 
 export const useSaveUser = () =>
   useUserMutation(
     ({ id, input }: { id?: EntityId; input: UserInput }) => (id === undefined ? api.post<User>("/users", input) : api.put<User>(`/users/${id}`, input)),
-    ({ id }) => (id === undefined ? [] : [keys.user(id)]),
+    ({ id }) => (id === undefined ? [keys.batches] : [keys.user(id), keys.batches]),
   );
 
+export const useActivateUser = () => useUserMutation((id: EntityId) => api.patch<User>(`/users/${id}/activate`), (id) => [keys.user(id)]);
+
 export const useDeactivateUser = () => useUserMutation((id: EntityId) => api.patch<User>(`/users/${id}/deactivate`), (id) => [keys.user(id)]);
+
+export const useDeleteUser = () => useUserMutation((id: EntityId) => api.delete<unknown>(`/users/${id}`), (id) => [keys.user(id), keys.batches]);
 
 export const useResendInvite = () => useUserMutation((id: EntityId) => api.post<unknown>(`/users/${id}/resend-invite`), (id) => [keys.user(id)]);
 
